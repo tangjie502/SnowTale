@@ -3,18 +3,67 @@ import Cocoa
 // MARK: - 轻量自定义面板控件（无系统复选框/毛玻璃合成卡顿）
 
 enum PanelTheme {
-    // 升级「星夜极光圣诞」宝石配色（深皇家靛蓝渐变 + 霓虹彩灯点缀 + 圣诞正红 + 冬青绿 + 暖星金）
-    static let panelBorder = NSColor(calibratedRed: 0.98, green: 0.80, blue: 0.38, alpha: 0.36)
-    static let cardBg = NSColor(calibratedRed: 0.13, green: 0.17, blue: 0.33, alpha: 0.82)
-    static let cardBorder = NSColor(calibratedRed: 0.72, green: 0.82, blue: 1.0, alpha: 0.16)
-    static let accentCyan = NSColor(calibratedRed: 0.36, green: 0.84, blue: 1.00, alpha: 1.0)
-    static let accentMint = NSColor(calibratedRed: 0.22, green: 0.82, blue: 0.54, alpha: 1.0)
-    static let accentAmber = NSColor(calibratedRed: 1.00, green: 0.76, blue: 0.26, alpha: 1.0)
-    static let accentRed = NSColor(calibratedRed: 0.95, green: 0.30, blue: 0.36, alpha: 1.0)
-    static let accentGold = NSColor(calibratedRed: 1.00, green: 0.84, blue: 0.36, alpha: 1.0)
-    static let accentViolet = NSColor(calibratedRed: 0.68, green: 0.48, blue: 1.00, alpha: 1.0)
-    static let subText = NSColor(calibratedRed: 0.80, green: 0.86, blue: 0.98, alpha: 0.78)
-    static let titleText = NSColor(calibratedWhite: 0.99, alpha: 1.0)
+    // 动态双主题配色：圣诞模式为「星夜极光皇家靛蓝+暖金」；春节模式为「朱漆宫灯红金+翡翠桃金」
+    static var panelBorder: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 1.00, green: 0.80, blue: 0.34, alpha: 0.52)
+            : NSColor(calibratedRed: 0.98, green: 0.80, blue: 0.38, alpha: 0.36)
+    }
+    static var cardBg: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 0.25, green: 0.08, blue: 0.09, alpha: 0.86)
+            : NSColor(calibratedRed: 0.13, green: 0.17, blue: 0.33, alpha: 0.82)
+    }
+    static var heroBg: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 0.34, green: 0.09, blue: 0.10, alpha: 0.92)
+            : NSColor(calibratedRed: 0.16, green: 0.20, blue: 0.38, alpha: 0.88)
+    }
+    static var cardBorder: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 1.00, green: 0.78, blue: 0.36, alpha: 0.22)
+            : NSColor(calibratedRed: 0.72, green: 0.82, blue: 1.0, alpha: 0.16)
+    }
+    static var accentCyan: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 1.00, green: 0.56, blue: 0.42, alpha: 1.0)
+            : NSColor(calibratedRed: 0.36, green: 0.84, blue: 1.00, alpha: 1.0)
+    }
+    static var accentMint: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 0.24, green: 0.82, blue: 0.58, alpha: 1.0)
+            : NSColor(calibratedRed: 0.22, green: 0.82, blue: 0.54, alpha: 1.0)
+    }
+    static var accentAmber: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 1.00, green: 0.72, blue: 0.22, alpha: 1.0)
+            : NSColor(calibratedRed: 1.00, green: 0.76, blue: 0.26, alpha: 1.0)
+    }
+    static var accentRed: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 0.94, green: 0.22, blue: 0.24, alpha: 1.0)
+            : NSColor(calibratedRed: 0.95, green: 0.30, blue: 0.36, alpha: 1.0)
+    }
+    static var accentGold: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 1.00, green: 0.84, blue: 0.32, alpha: 1.0)
+            : NSColor(calibratedRed: 1.00, green: 0.84, blue: 0.36, alpha: 1.0)
+    }
+    static var accentViolet: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 0.98, green: 0.44, blue: 0.56, alpha: 1.0)
+            : NSColor(calibratedRed: 0.68, green: 0.48, blue: 1.00, alpha: 1.0)
+    }
+    static var subText: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 0.98, green: 0.86, blue: 0.74, alpha: 0.80)
+            : NSColor(calibratedRed: 0.80, green: 0.86, blue: 0.98, alpha: 0.78)
+    }
+    static var titleText: NSColor {
+        Cfg.isSpring
+            ? NSColor(calibratedRed: 1.00, green: 0.97, blue: 0.92, alpha: 1.0)
+            : NSColor(calibratedWhite: 0.99, alpha: 1.0)
+    }
 
     static let dotCG: CGImage? = {
         let s = 12
@@ -41,7 +90,11 @@ final class PanelBackdropView: NSView {
         layer?.borderColor = PanelTheme.panelBorder.cgColor
         layer?.masksToBounds = true
 
-        grad.colors = [
+        grad.colors = Cfg.isSpring ? [
+            NSColor(calibratedRed: 0.28, green: 0.06, blue: 0.07, alpha: 0.98).cgColor,
+            NSColor(calibratedRed: 0.20, green: 0.04, blue: 0.06, alpha: 0.98).cgColor,
+            NSColor(calibratedRed: 0.13, green: 0.03, blue: 0.04, alpha: 0.99).cgColor,
+        ] : [
             NSColor(calibratedRed: 0.12, green: 0.15, blue: 0.32, alpha: 0.97).cgColor,
             NSColor(calibratedRed: 0.08, green: 0.11, blue: 0.24, alpha: 0.97).cgColor,
             NSColor(calibratedRed: 0.06, green: 0.08, blue: 0.19, alpha: 0.98).cgColor,
@@ -51,8 +104,12 @@ final class PanelBackdropView: NSView {
         grad.endPoint = CGPoint(x: 0.85, y: 0.0)
         layer?.addSublayer(grad)
 
-        // 顶部柔和圣诞暖红/极光紫蓝氛围光晕
-        glowTop.colors = [
+        // 顶部柔和圣诞极光紫蓝 / 春节宫灯暖金氛围光晕
+        glowTop.colors = Cfg.isSpring ? [
+            NSColor(calibratedRed: 1.00, green: 0.72, blue: 0.24, alpha: 0.26).cgColor,
+            NSColor(calibratedRed: 0.92, green: 0.26, blue: 0.18, alpha: 0.10).cgColor,
+            NSColor.clear.cgColor,
+        ] : [
             NSColor(calibratedRed: 0.42, green: 0.26, blue: 0.78, alpha: 0.22).cgColor,
             NSColor(calibratedRed: 0.20, green: 0.56, blue: 0.92, alpha: 0.08).cgColor,
             NSColor.clear.cgColor,
@@ -93,10 +150,64 @@ final class PanelBackdropView: NSView {
             wp.addQuadCurve(to: CGPoint(x: x1, y: 20), control: CGPoint(x: (x0 + x1) * 0.5, y: 9))
         }
         wire.path = wp
-        wire.strokeColor = NSColor(calibratedWhite: 0.06, alpha: 0.65).cgColor
+        wire.strokeColor = Cfg.isSpring
+            ? NSColor(calibratedRed: 0.88, green: 0.66, blue: 0.24, alpha: 0.78).cgColor
+            : NSColor(calibratedWhite: 0.06, alpha: 0.65).cgColor
         wire.fillColor = nil
         wire.lineWidth = 1.5
         garlandLayer.addSublayer(wire)
+
+        if Cfg.isSpring {
+            // 春节顶部迷你发光红灯笼挂饰
+            let lanternCount = 13
+            let redMain = NSColor(calibratedRed: 0.95, green: 0.18, blue: 0.18, alpha: 1)
+            let goldMain = NSColor(calibratedRed: 1.00, green: 0.82, blue: 0.28, alpha: 1)
+            for i in 0..<lanternCount {
+                let t = (CGFloat(i) + 0.5) / CGFloat(lanternCount)
+                let x = t * w
+                let segT = (t * CGFloat(segs)).truncatingRemainder(dividingBy: 1.0)
+                let y = 20 - 4 * segT * (1 - segT) * 5.5 - 4.5
+
+                let halo = CALayer()
+                halo.backgroundColor = NSColor(calibratedRed: 1.0, green: 0.56, blue: 0.18, alpha: 0.38).cgColor
+                halo.cornerRadius = 9
+                halo.frame = CGRect(x: x - 9, y: y - 9, width: 18, height: 18)
+                garlandLayer.addSublayer(halo)
+
+                let body = CALayer()
+                body.backgroundColor = redMain.cgColor
+                body.borderColor = goldMain.withAlphaComponent(0.85).cgColor
+                body.borderWidth = 0.7
+                body.cornerRadius = 4.0
+                body.frame = CGRect(x: x - 4.4, y: y - 4.0, width: 8.8, height: 8.0)
+                garlandLayer.addSublayer(body)
+
+                let capTop = CALayer()
+                capTop.backgroundColor = goldMain.cgColor
+                capTop.frame = CGRect(x: x - 2.6, y: y + 3.6, width: 5.2, height: 1.5)
+                garlandLayer.addSublayer(capTop)
+
+                let capBot = CALayer()
+                capBot.backgroundColor = goldMain.cgColor
+                capBot.frame = CGRect(x: x - 2.4, y: y - 5.2, width: 4.8, height: 1.4)
+                garlandLayer.addSublayer(capBot)
+
+                let tassel = CALayer()
+                tassel.backgroundColor = NSColor(calibratedRed: 0.98, green: 0.26, blue: 0.20, alpha: 0.92).cgColor
+                tassel.frame = CGRect(x: x - 0.7, y: y - 9.0, width: 1.4, height: 3.8)
+                garlandLayer.addSublayer(tassel)
+
+                let anim = CABasicAnimation(keyPath: "opacity")
+                anim.fromValue = 0.48
+                anim.toValue = 1.0
+                anim.duration = 1.05 + Double(i % 4) * 0.22
+                anim.autoreverses = true
+                anim.repeatCount = .infinity
+                anim.beginTime = CACurrentMediaTime() + Double(i) * 0.17
+                halo.add(anim, forKey: "tw")
+            }
+            return
+        }
 
         let colors: [NSColor] = [
             NSColor(calibratedRed: 1.00, green: 0.28, blue: 0.34, alpha: 1),
@@ -147,7 +258,7 @@ func makeLabel(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular,
     return tf
 }
 
-/// 菜单栏旋转雪花视图：SF Symbol 大小对齐系统图标，下雪时绕中心平滑旋转，暂停时停止并变淡
+/// 菜单栏旋转雪花 / 摇曳宫灯视图：圣诞用 SF Symbol `snowflake` 平滑旋转，春节用自适应浅/深色模板宫灯图标轻轻摇曳
 final class RotatingSnowflakeView: NSView {
     private let imgView = NSImageView()
     private var spinning = false
@@ -155,16 +266,70 @@ final class RotatingSnowflakeView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        let cfg = NSImage.SymbolConfiguration(pointSize: 15.5, weight: .medium)
-        let img = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "SnowTale")?
-            .withSymbolConfiguration(cfg)
-        img?.isTemplate = true
-        imgView.image = img
         imgView.imageScaling = .scaleProportionallyDown
         imgView.wantsLayer = true
         addSubview(imgView)
+        updateThemeIcon()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    private static func makeSpringLanternTemplateIcon() -> NSImage {
+        let s: CGFloat = 18
+        let img = NSImage(size: NSSize(width: s, height: s), flipped: false) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.setStrokeColor(NSColor.black.cgColor)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+
+            // 顶部挂环
+            ctx.setLineWidth(1.3)
+            ctx.strokeEllipse(in: CGRect(x: 7.4, y: 14.8, width: 3.2, height: 2.3))
+            // 顶盖与底盖
+            ctx.fill(CGRect(x: 6.2, y: 13.4, width: 5.6, height: 1.5))
+            ctx.fill(CGRect(x: 6.4, y: 4.7, width: 5.2, height: 1.4))
+
+            // 饱满宫灯主体外廓 + 内部灯骨线条（单色模板，清晰锐利）
+            let lanternRect = CGRect(x: 3.0, y: 5.9, width: 12.0, height: 7.8)
+            let bodyPath = CGPath(roundedRect: lanternRect, cornerWidth: 5.2, cornerHeight: 3.9, transform: nil)
+            ctx.setLineWidth(1.55)
+            ctx.addPath(bodyPath)
+            ctx.strokePath()
+
+            // 左右灯骨与中心竖骨
+            ctx.setLineWidth(1.1)
+            ctx.move(to: CGPoint(x: 9.0, y: 6.0)); ctx.addLine(to: CGPoint(x: 9.0, y: 13.6))
+            ctx.move(to: CGPoint(x: 7.4, y: 6.1))
+            ctx.addQuadCurve(to: CGPoint(x: 7.4, y: 13.5), control: CGPoint(x: 5.4, y: 9.8))
+            ctx.move(to: CGPoint(x: 10.6, y: 6.1))
+            ctx.addQuadCurve(to: CGPoint(x: 10.6, y: 13.5), control: CGPoint(x: 12.6, y: 9.8))
+            ctx.strokePath()
+
+            // 底部流苏穗子
+            ctx.setLineWidth(1.35)
+            ctx.move(to: CGPoint(x: 9.0, y: 4.7)); ctx.addLine(to: CGPoint(x: 9.0, y: 1.3))
+            ctx.move(to: CGPoint(x: 7.2, y: 4.6)); ctx.addLine(to: CGPoint(x: 6.6, y: 2.1))
+            ctx.move(to: CGPoint(x: 10.8, y: 4.6)); ctx.addLine(to: CGPoint(x: 11.4, y: 2.1))
+            ctx.strokePath()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
+    func updateThemeIcon() {
+        if Cfg.isSpring {
+            imgView.image = Self.makeSpringLanternTemplateIcon()
+        } else {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 15.5, weight: .medium)
+            let img = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "SnowTale")?
+                .withSymbolConfiguration(cfg)
+            img?.isTemplate = true
+            imgView.image = img
+        }
+        imgView.layer?.removeAnimation(forKey: "wic_spin")
+        if spinning { ensureAnimation() }
+    }
 
     override func layout() {
         super.layout()
@@ -193,9 +358,18 @@ final class RotatingSnowflakeView: NSView {
         guard let l = imgView.layer else { return }
         if l.animation(forKey: "wic_spin") == nil {
             let anim = CABasicAnimation(keyPath: "transform.rotation.z")
-            anim.fromValue = 0
-            anim.toValue = -CGFloat.pi * 2
-            anim.duration = 6.5
+            if Cfg.isSpring {
+                // 春节宫灯轻柔钟摆摇曳，不倒转
+                anim.fromValue = -0.15
+                anim.toValue = 0.15
+                anim.duration = 2.0
+                anim.autoreverses = true
+                anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            } else {
+                anim.fromValue = 0
+                anim.toValue = -CGFloat.pi * 2
+                anim.duration = 6.5
+            }
             anim.repeatCount = .infinity
             anim.isRemovedOnCompletion = false
             l.add(anim, forKey: "wic_spin")
@@ -471,7 +645,9 @@ final class PanelSnowOverlayView: NSView {
             medium.scaleRange = 0.14
             medium.alphaRange = 0.25
             medium.alphaSpeed = -0.06
-            medium.color = NSColor(calibratedRed: 0.88, green: 0.95, blue: 1.0, alpha: 0.56).cgColor
+            medium.color = Cfg.isSpring
+                ? NSColor(calibratedRed: 1.00, green: 0.84, blue: 0.42, alpha: 0.54).cgColor
+                : NSColor(calibratedRed: 0.88, green: 0.95, blue: 1.0, alpha: 0.56).cgColor
 
             emitter.emitterCells = [tiny, medium]
             layer?.addSublayer(emitter)
@@ -504,7 +680,9 @@ final class PanelSnowOverlayView: NSView {
                 let sz: CGFloat = i.isMultiple(of: 5) ? (2.6 + nextRand() * 1.4) : (1.1 + nextRand() * 1.2)
                 let a: CGFloat = i.isMultiple(of: 5) ? (0.34 + nextRand() * 0.28) : (0.16 + nextRand() * 0.24)
                 let d = CALayer()
-                d.backgroundColor = NSColor(calibratedRed: 0.92, green: 0.96, blue: 1.0, alpha: a).cgColor
+                d.backgroundColor = Cfg.isSpring
+                    ? NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.52, alpha: a).cgColor
+                    : NSColor(calibratedRed: 0.92, green: 0.96, blue: 1.0, alpha: a).cgColor
                 d.cornerRadius = sz * 0.5
                 d.frame = CGRect(x: bounds.width * fx, y: bounds.height * fy, width: sz, height: sz)
                 specksLayer.addSublayer(d)
@@ -548,7 +726,8 @@ final class ToggleSwitchView: TapView {
         layer?.addSublayer(knob)
 
         let symCfg = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
-        let img = NSImage(systemSymbolName: "snowflake", accessibilityDescription: nil)?.withSymbolConfiguration(symCfg)
+        let symName = Cfg.isSpring ? "sparkles" : "snowflake"
+        let img = NSImage(systemSymbolName: symName, accessibilityDescription: nil)?.withSymbolConfiguration(symCfg)
         img?.isTemplate = true
         iconView.image = img
         iconView.imageScaling = .scaleProportionallyDown

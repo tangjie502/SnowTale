@@ -3,6 +3,50 @@ import Cocoa
 // MARK: - 参数设置（随便改）
 
 enum Cfg {
+    private static let themeDefaultsKey = "wic_app_theme"
+    private static let fireworkClickDefaultsKey = "wic_firework_click"
+    private static let syncExternalDisplaysDefaultsKey = "wic_sync_external_displays"
+
+    private static var _theme: AppTheme = {
+        if let raw = UserDefaults.standard.string(forKey: themeDefaultsKey),
+           let parsed = AppTheme(rawValue: raw) {
+            return parsed
+        }
+        return .christmas
+    }()
+
+    static var theme: AppTheme {
+        get { _theme }
+        set {
+            _theme = newValue
+            UserDefaults.standard.set(newValue.rawValue, forKey: themeDefaultsKey)
+        }
+    }
+
+    static var isSpring: Bool { _theme == .spring }
+
+    private static var _fireworkClickEnabled: Bool = UserDefaults.standard.bool(forKey: fireworkClickDefaultsKey)
+
+    static var fireworkClickEnabled: Bool {
+        get { _fireworkClickEnabled }
+        set {
+            _fireworkClickEnabled = newValue
+            UserDefaults.standard.set(newValue, forKey: fireworkClickDefaultsKey)
+        }
+    }
+
+    private static var _syncExternalDisplays: Bool = {
+        UserDefaults.standard.object(forKey: syncExternalDisplaysDefaultsKey) as? Bool ?? true
+    }()
+
+    static var syncExternalDisplays: Bool {
+        get { _syncExternalDisplays }
+        set {
+            _syncExternalDisplays = newValue
+            UserDefaults.standard.set(newValue, forKey: syncExternalDisplaysDefaultsKey)
+        }
+    }
+
     static var targetFlakes = 340            // 同时飘落的雪花数量（40...950）
     static var flakeSizeScale: CGFloat = 1.0 // 雪花大小倍率（0.55...1.65）
     static var windBias: CGFloat = 0         // 风力风向偏移（-1.0 左风 ... +1.0 右风）

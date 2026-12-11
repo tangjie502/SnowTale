@@ -34,8 +34,13 @@ extension SnowScene {
         garlandRoot.isHidden = !Cfg.garlandsEnabled
         guard Cfg.garlandsEnabled, size.width > 120 else { return }
 
-        // 紧贴系统顶部状态栏（菜单栏）正下方分界线挂一条横跨桌面顶部的精致长彩灯（垂坠弧度稍大，柔和优雅）
-        let barBottomY = NSScreen.screens.first?.visibleFrame.maxY ?? (size.height - 28)
+        // 紧贴当前屏幕顶部状态栏（菜单栏）正下方分界线挂一条横跨桌面顶部的精致长彩灯（垂坠弧度稍大，柔和优雅）
+        let barBottomY: CGFloat = {
+            if let sc = hostingScreen() {
+                return sc.visibleFrame.maxY - screenFrame.minY
+            }
+            return size.height - 28
+        }()
         let (barGarland, barBulbs) = makeWindowGarland(width: size.width + 20, sag: 18.0, swagTargetW: 148)
         barGarland.position = CGPoint(x: -10, y: barBottomY)
         barGarland.zPosition = 5.6
@@ -51,14 +56,21 @@ extension SnowScene {
         let amp = 0.22 + Cfg.garlandTwinkle * 0.65
         let musicBoost: CGFloat = HolidayPlayer.shared.isPlaying ? 1.45 : 1.0
 
-        let m = NSEvent.mouseLocation
-        let mdx = m.x - lastGarlandMouse.x
-        let mMoved = hypot(mdx, m.y - lastGarlandMouse.y) > 1.5
-        lastGarlandMouse = m
+        let localM = localMouseIfOnScreen()
+        let mMoved: Bool
+        let mdx: CGFloat
+        if let m = localM {
+            mdx = m.x - lastGarlandMouse.x
+            mMoved = hypot(mdx, m.y - lastGarlandMouse.y) > 1.5
+            lastGarlandMouse = m
+        } else {
+            mdx = 0
+            mMoved = false
+        }
 
         func updateBulb(_ b: GarlandBulb) {
             if b.touchBoost > 0 { b.touchBoost = max(0, b.touchBoost - dt * 1.65) }
-            if mMoved, t - b.lastTouchT > 0.35, let parent = b.pivot.parent {
+            if let m = localM, mMoved, t - b.lastTouchT > 0.35, let parent = b.pivot.parent {
                 let wp = parent.convert(b.pivot.position, to: self)
                 if hypot(m.x - wp.x, m.y - (wp.y - 4.5)) < 20 {
                     b.lastTouchT = t
@@ -104,11 +116,11 @@ extension SnowScene {
 
     /// 无论是否已授权辅助功能：当开启「Dock 放大震落积雪」时，光标划入 Dock 图标区域触发放大即立刻将全部 Dock 积雪、雪球与雪人震落！
     func stepDockHoverShake() {
-        guard Cfg.dockHoverDropSnow, Cfg.snowOnDock, let p = dockPile, let dr = dockRect else {
+        guard Cfg.dockHoverDropSnow, Cfg.snowOnDock, let p = dockPile, let dr = dockRect,
+              let m = localMouseIfOnScreen() else {
             wasMouseInDock = false
             return
         }
-        let m = NSEvent.mouseLocation
         // 光标进入 Dock 图标区（y 覆盖放大后上弹的图标高度，x 覆盖整个 Dock 宽度，排除正拖动雪球/伙伴/圣诞树）
         let inDock = (dragBall == nil && draggedBuddy == nil && draggedTree == nil)
             && m.y >= 0 && m.y <= dr.maxY + 18
@@ -135,6 +147,9 @@ extension SnowScene {
 
     /// 为桌面顶部或应用窗口顶部边缘打造精致的圣诞彩灯串（深松绿弧线 + 鎏金灯座 + 水滴玻珠 + 高光点 + 径向辉光）
     func makeWindowGarland(width w: CGFloat, sag: CGFloat = 11.0, swagTargetW: CGFloat = 112) -> (SKNode, [GarlandBulb]) {
+        if Cfg.isSpring {
+            return makeSpringWindowGarland(width: w, sag: sag, swagTargetW: swagTargetW)
+        }
         let root = SKNode()
         root.zPosition = 5.4
         guard let bTex = bulbTex, w >= 110 else { return (root, []) }
@@ -261,6 +276,13 @@ extension SnowScene {
     func stepMeteor(_ dt: CGFloat) {
         meteorAcc -= dt
         guard meteorAcc <= 0, !Cfg.saveBattery else { return }
+        if Cfg.isSpring {
+            meteorAcc = rnd(18, 32)
+            if !hasFullscreenApp {
+                spawnSpringFirework(at: nil, withTrail: true, playSound: false)
+            }
+            return
+        }
         meteorAcc = rnd(20, 36)
 
         let leftToRight = Bool.random()
@@ -342,7 +364,8 @@ extension SnowScene {
                 trees.append(ChristmasTree(node: node, onDock: true, anchorFrac: frac, baseScale: 0.84, x: x, y: topY))
             }
         }
-        if mode == 1 || mode == 2 {
+        let showBottom = (mode == 1 || mode == 2 || (!isPrimaryScreen && dockRect == nil))
+        if showBottom {
             let leftMargin: CGFloat = min(92, size.width * 0.12)
             let leftX = dockRect.map { max(46, min(leftMargin, $0.minX - 48)) } ?? leftMargin
             let rightX = dockRect.map { min(size.width - 46, max(size.width - leftMargin, $0.maxX + 48)) } ?? (size.width - leftMargin)
@@ -445,7 +468,7 @@ extension SnowScene {
         return nil
     }
 
-    func triggerTreeTap(_ tr: ChristmasTree) {
+    func triggerTreeTap(_ tr: ChristmasTree, playSound: Bool = true) {
         tr.node.run(.sequence([
             .rotate(toAngle: 0.11, duration: 0.08),
             .rotate(toAngle: -0.11, duration: 0.10),
@@ -454,6 +477,11 @@ extension SnowScene {
         ]))
         let top = CGPoint(x: tr.node.position.x, y: tr.node.position.y + 46 * tr.currentScale)
         spawnBurstParticles(at: top, hearts: true)
+        if Cfg.isSpring {
+            if playSound { Jingle.shared.playSpringChime() }
+            spawnSpringFirework(at: CGPoint(x: top.x + rnd(-28, 28), y: min(size.height - 60, top.y + rnd(55, 110))),
+                                withTrail: false, playSound: false)
+        }
         for _ in 0..<8 {
             spawnClump(at: CGPoint(x: tr.node.position.x + rnd(-16, 16), y: tr.node.position.y + rnd(18, 52) * tr.currentScale),
                        vel: CGVector(dx: rnd(-85, 85), dy: rnd(45, 130)),
@@ -466,7 +494,9 @@ extension SnowScene {
             tr.tapCombo = 0
             let ring = SKShapeNode(circleOfRadius: 16)
             ring.position = top
-            ring.strokeColor = NSColor(calibratedRed: 0.36, green: 0.96, blue: 0.78, alpha: 0.88)
+            ring.strokeColor = Cfg.isSpring
+                ? NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.24, alpha: 0.92)
+                : NSColor(calibratedRed: 0.36, green: 0.96, blue: 0.78, alpha: 0.88)
             ring.fillColor = .clear
             ring.lineWidth = 3.0
             ring.glowWidth = 6.0
@@ -476,7 +506,13 @@ extension SnowScene {
             for _ in 0..<18 {
                 spawnBurstParticles(at: CGPoint(x: top.x + rnd(-26, 26), y: top.y + rnd(-10, 26)), hearts: false)
             }
-            if Cfg.jingle { Jingle.shared.playSantaArrival() }
+            if Cfg.isSpring {
+                spawnSpringFirework(at: CGPoint(x: top.x, y: min(size.height - 80, top.y + 150)),
+                                    withTrail: true, playSound: playSound)
+                if playSound { Jingle.shared.playSpringArrival() }
+            } else if Cfg.jingle {
+                Jingle.shared.playSantaArrival()
+            }
         }
     }
 
@@ -517,7 +553,7 @@ extension SnowScene {
         tr.giftsHung.append(miniGift)
 
         tr.targetScale = min(tr.baseScale * 2.26, tr.baseScale * (1.0 + CGFloat(tr.giftsHung.count) * 0.14))
-        triggerTreeTap(tr)
+        triggerTreeTap(tr, playSound: false)
 
         // 达到更高上限高度（挂满 9 个礼物，需三轮圣诞老人掉礼）：礼盒华丽抖落并带掉落特效，圣诞树随后缩小复原
         if tr.giftsHung.count >= 9 {
@@ -667,6 +703,9 @@ extension SnowScene {
     }
 
     func makeChristmasTree(scale: CGFloat, phase: Double) -> SKNode {
+        if Cfg.isSpring {
+            return makeSpringTree(scale: scale, phase: phase)
+        }
         let root = SKNode()
         root.setScale(scale)
 
@@ -1150,6 +1189,9 @@ extension SnowScene {
     /// Four cute festive snowplow styles facing +x (caller flips xScale = -scale to drive right-to-left).
     /// 0: 经典工程黄  1: 圣诞红快车  2: 姜饼糖果车  3: 冰晶雪橇铲
     func makeSnowplow(style: Int = 0) -> (SKNode, SKShapeNode) {
+        if Cfg.isSpring {
+            return makeSpringPlow(style: style)
+        }
         let n = SKNode()
 
         func shape(_ s: SKShapeNode, _ color: NSColor, _ pos: CGPoint, z: CGFloat = 0) -> SKShapeNode {
@@ -1498,10 +1540,16 @@ extension SnowScene {
         r.zPosition = 600
         world.addChild(r)
         reindeer = r
-        if withSanta {
-            Jingle.shared.playSantaArrival()
-        } else if Cfg.jingle {
-            Jingle.shared.play()
+        if isPrimaryScreen {
+            if Cfg.isSpring {
+                if withSanta || Cfg.jingle {
+                    Jingle.shared.playSpringArrival()
+                }
+            } else if withSanta {
+                Jingle.shared.playSantaArrival()
+            } else if Cfg.jingle {
+                Jingle.shared.play()
+            }
         }
 
         let fly = SKAction.moveTo(x: leftToRight ? size.width + margin : -margin,
@@ -1518,6 +1566,9 @@ extension SnowScene {
     }
 
     func makeReindeer(withSanta: Bool) -> SKNode {
+        if Cfg.isSpring {
+            return makeSpringFlyby(withFortuneGod: withSanta)
+        }
         let n = SKNode()
         let rig = SKNode()
         n.addChild(rig)
@@ -1805,6 +1856,9 @@ extension SnowScene {
     // MARK: 圣诞老人抛洒圣诞礼盒
 
     func makeChristmasGiftBox(style: Int) -> (SKNode, CGFloat) {
+        if Cfg.isSpring {
+            return makeSpringGiftBox(style: style)
+        }
         let g = SKNode()
         let sizes: [CGSize] = [
             CGSize(width: 18, height: 16),
@@ -1887,6 +1941,48 @@ extension SnowScene {
         g.addChild(knot)
 
         return (g, sz.height * 0.5)
+    }
+
+    /// 多屏同步烟花秀：主屏播完整音效，副屏同步视觉但不重复播音（防双屏回声）
+    func launchSpringFireworkShowSynced() {
+        if isPrimaryScreen {
+            launchSpringFireworkShow()
+            return
+        }
+        guard size.width > 120, size.height > 120 else { return }
+        let schedule: [(delay: TimeInterval, xFrac: CGFloat, yFrac: CGFloat)] = [
+            (0.00, 0.28, 0.72),
+            (0.28, 0.72, 0.76),
+            (0.58, 0.18, 0.65),
+            (0.92, 0.82, 0.68),
+            (1.32, 0.50, 0.82),
+        ]
+        for (idx, shot) in schedule.enumerated() {
+            let pt = CGPoint(
+                x: size.width * shot.xFrac + rnd(-24, 24),
+                y: size.height * shot.yFrac + rnd(-16, 16)
+            )
+            world.run(.sequence([
+                .wait(forDuration: shot.delay),
+                .run { [weak self] in
+                    guard let self = self else { return }
+                    self.spawnSpringFirework(at: pt, withTrail: true, playSound: false)
+                    if idx == schedule.count - 1 && !Cfg.saveBattery {
+                        self.world.run(.sequence([
+                            .wait(forDuration: 0.22),
+                            .run { [weak self] in
+                                guard let self = self else { return }
+                                self.spawnSpringFirework(
+                                    at: CGPoint(x: pt.x + rnd(-42, 42), y: min(self.size.height - 48, pt.y + 24)),
+                                    withTrail: false,
+                                    playSound: false
+                                )
+                            }
+                        ]))
+                    }
+                }
+            ]))
+        }
     }
 
     func stepSantaGifts(_ dt: CGFloat) {

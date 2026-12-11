@@ -79,6 +79,177 @@ let layers: [Layer] = [
     return SKTexture(image: img)
 }
 
+// Graceful 5-petal Chinese plum blossom (红梅花瓣) with crimson-pink gradient petals & warm golden core
+@MainActor func makePlumPetalTexture() -> SKTexture {
+    let s: CGFloat = 96
+    let img = NSImage(size: NSSize(width: s, height: s), flipped: false) { _ in
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+        let c = CGPoint(x: s / 2, y: s / 2)
+        let space = CGColorSpaceCreateDeviceRGB()
+
+        // Soft warm rosy-gold ambient glow behind the blossom
+        if let halo = CGGradient(colorsSpace: space, colors: [
+            CGColor(red: 1.00, green: 0.72, blue: 0.78, alpha: 0.42),
+            CGColor(red: 1.00, green: 0.42, blue: 0.52, alpha: 0.14),
+            CGColor(red: 1.00, green: 0.35, blue: 0.45, alpha: 0.0),
+        ] as CFArray, locations: [0, 0.52, 1]) {
+            ctx.drawRadialGradient(halo, startCenter: c, startRadius: 0, endCenter: c, endRadius: s * 0.48, options: [])
+        }
+
+        // Five delicate overlapping rounded plum petals
+        let petalGrad = CGGradient(colorsSpace: space, colors: [
+            CGColor(red: 0.88, green: 0.14, blue: 0.28, alpha: 0.98),
+            CGColor(red: 0.98, green: 0.36, blue: 0.48, alpha: 0.96),
+            CGColor(red: 1.00, green: 0.74, blue: 0.80, alpha: 0.92),
+        ] as CFArray, locations: [0, 0.58, 1])
+
+        for i in 0..<5 {
+            let angle = CGFloat(i) * (.pi * 2 / 5) - .pi / 2
+            ctx.saveGState()
+            ctx.translateBy(x: c.x, y: c.y)
+            ctx.rotate(by: angle)
+
+            let petal = CGMutablePath()
+            petal.move(to: CGPoint(x: 0, y: 2.5))
+            petal.addCurve(to: CGPoint(x: 0, y: 36),
+                           control1: CGPoint(x: -17, y: 12),
+                           control2: CGPoint(x: -19, y: 35))
+            petal.addCurve(to: CGPoint(x: 0, y: 2.5),
+                           control1: CGPoint(x: 19, y: 35),
+                           control2: CGPoint(x: 17, y: 12))
+            petal.closeSubpath()
+
+            ctx.saveGState()
+            ctx.addPath(petal)
+            ctx.clip()
+            if let pg = petalGrad {
+                ctx.drawLinearGradient(pg,
+                                       start: CGPoint(x: 0, y: 3),
+                                       end: CGPoint(x: 0, y: 37),
+                                       options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            }
+            ctx.restoreGState()
+
+            // Crisp translucent pale-pink rim & subtle inner vein
+            ctx.addPath(petal)
+            ctx.setStrokeColor(CGColor(red: 1.0, green: 0.88, blue: 0.91, alpha: 0.65))
+            ctx.setLineWidth(1.2)
+            ctx.strokePath()
+
+            ctx.move(to: CGPoint(x: 0, y: 7))
+            ctx.addLine(to: CGPoint(x: 0, y: 21))
+            ctx.setStrokeColor(CGColor(red: 0.76, green: 0.09, blue: 0.22, alpha: 0.32))
+            ctx.setLineWidth(1.1)
+            ctx.setLineCap(.round)
+            ctx.strokePath()
+
+            ctx.restoreGState()
+        }
+
+        // Warm golden core aura + delicate golden stamens
+        if let coreGlow = CGGradient(colorsSpace: space, colors: [
+            CGColor(red: 1.00, green: 0.95, blue: 0.68, alpha: 0.95),
+            CGColor(red: 1.00, green: 0.78, blue: 0.24, alpha: 0.65),
+            CGColor(red: 1.00, green: 0.64, blue: 0.18, alpha: 0.0),
+        ] as CFArray, locations: [0, 0.48, 1]) {
+            ctx.drawRadialGradient(coreGlow, startCenter: c, startRadius: 0, endCenter: c, endRadius: 15, options: [])
+        }
+
+        ctx.setLineCap(.round)
+        for i in 0..<7 {
+            let a = CGFloat(i) * (.pi * 2 / 7) + 0.25
+            let len: CGFloat = (i % 2 == 0) ? 11.5 : 8.8
+            let tip = CGPoint(x: c.x + cos(a) * len, y: c.y + sin(a) * len)
+            ctx.setStrokeColor(CGColor(red: 1.0, green: 0.88, blue: 0.42, alpha: 0.92))
+            ctx.setLineWidth(1.2)
+            ctx.move(to: c)
+            ctx.addLine(to: tip)
+            ctx.strokePath()
+            ctx.setFillColor(CGColor(red: 1.0, green: 0.94, blue: 0.62, alpha: 1.0))
+            ctx.fillEllipse(in: CGRect(x: tip.x - 1.9, y: tip.y - 1.9, width: 3.8, height: 3.8))
+        }
+
+        ctx.setFillColor(CGColor(red: 1.0, green: 0.84, blue: 0.28, alpha: 1.0))
+        ctx.fillEllipse(in: CGRect(x: c.x - 4.0, y: c.y - 4.0, width: 8.0, height: 8.0))
+        return true
+    }
+    return SKTexture(image: img)
+}
+
+// Warm shimmering auspicious gold leaf / foil flake (金箔)
+@MainActor func makeGoldFoilTexture() -> SKTexture {
+    let s: CGFloat = 64
+    let img = NSImage(size: NSSize(width: s, height: s), flipped: false) { _ in
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+        let c = CGPoint(x: s / 2, y: s / 2)
+        let space = CGColorSpaceCreateDeviceRGB()
+
+        // Soft warm amber-gold shimmer halo
+        if let glow = CGGradient(colorsSpace: space, colors: [
+            CGColor(red: 1.00, green: 0.88, blue: 0.42, alpha: 0.55),
+            CGColor(red: 1.00, green: 0.72, blue: 0.18, alpha: 0.18),
+            CGColor(red: 1.00, green: 0.65, blue: 0.12, alpha: 0.0),
+        ] as CFArray, locations: [0, 0.55, 1]) {
+            ctx.drawRadialGradient(glow, startCenter: c, startRadius: 0, endCenter: c, endRadius: s * 0.48, options: [])
+        }
+
+        // Artisanal hammered diamond gold leaf silhouette
+        let foil = CGMutablePath()
+        foil.move(to: CGPoint(x: c.x, y: c.y + 21))
+        foil.addQuadCurve(to: CGPoint(x: c.x + 16, y: c.y + 2), control: CGPoint(x: c.x + 11, y: c.y + 14))
+        foil.addQuadCurve(to: CGPoint(x: c.x + 1, y: c.y - 21), control: CGPoint(x: c.x + 11, y: c.y - 12))
+        foil.addQuadCurve(to: CGPoint(x: c.x - 16, y: c.y - 1), control: CGPoint(x: c.x - 10, y: c.y - 13))
+        foil.addQuadCurve(to: CGPoint(x: c.x, y: c.y + 21), control: CGPoint(x: c.x - 11, y: c.y + 13))
+        foil.closeSubpath()
+
+        ctx.saveGState()
+        ctx.addPath(foil)
+        ctx.clip()
+        if let fg = CGGradient(colorsSpace: space, colors: [
+            CGColor(red: 1.00, green: 0.97, blue: 0.78, alpha: 1.0),
+            CGColor(red: 1.00, green: 0.82, blue: 0.28, alpha: 0.98),
+            CGColor(red: 0.88, green: 0.58, blue: 0.10, alpha: 0.96),
+            CGColor(red: 1.00, green: 0.88, blue: 0.42, alpha: 0.98),
+        ] as CFArray, locations: [0, 0.36, 0.74, 1]) {
+            ctx.drawLinearGradient(fg,
+                                   start: CGPoint(x: c.x - 15, y: c.y + 18),
+                                   end: CGPoint(x: c.x + 16, y: c.y - 18),
+                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        }
+
+        // Diagonal specular sheen across the metallic foil
+        ctx.setFillColor(CGColor(red: 1.0, green: 0.99, blue: 0.90, alpha: 0.52))
+        let sheen = CGMutablePath()
+        sheen.move(to: CGPoint(x: c.x - 12, y: c.y + 10))
+        sheen.addLine(to: CGPoint(x: c.x + 10, y: c.y + 16))
+        sheen.addLine(to: CGPoint(x: c.x + 14, y: c.y + 6))
+        sheen.addLine(to: CGPoint(x: c.x - 8, y: c.y))
+        sheen.closeSubpath()
+        ctx.addPath(sheen)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        // Crisp bright champagne-gold beveled rim
+        ctx.addPath(foil)
+        ctx.setStrokeColor(CGColor(red: 1.0, green: 0.95, blue: 0.70, alpha: 0.92))
+        ctx.setLineWidth(1.3)
+        ctx.strokePath()
+
+        // Delicate 4-point star glint near upper-left facet
+        let gPt = CGPoint(x: c.x - 3.5, y: c.y + 7.5)
+        ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 0.94, alpha: 0.95))
+        ctx.setLineWidth(1.5)
+        ctx.setLineCap(.round)
+        ctx.move(to: CGPoint(x: gPt.x - 5.5, y: gPt.y))
+        ctx.addLine(to: CGPoint(x: gPt.x + 5.5, y: gPt.y))
+        ctx.move(to: CGPoint(x: gPt.x, y: gPt.y - 5.5))
+        ctx.addLine(to: CGPoint(x: gPt.x, y: gPt.y + 5.5))
+        ctx.strokePath()
+        return true
+    }
+    return SKTexture(image: img)
+}
+
 // Snowball body: lit from the top-left, bluish shade at the bottom-right (this part never rotates)
 @MainActor func makeSnowballTexture() -> SKTexture {
     let s: CGFloat = 128
@@ -239,27 +410,38 @@ let layers: [Layer] = [
         h = Array(repeating: 0, count: n)
         occ = Array(repeating: false, count: n)
         caps = Self.makeCaps(count: n, maxH: maxH)
-        body.fillColor = NSColor(calibratedRed: 1.0, green: 0.985, blue: 0.955, alpha: 0.97)
         body.strokeColor = .clear
         body.lineWidth = 0
         body.zPosition = 5
-        // deep night-blue layer underneath, like a moonlit shadow (contrasts the warm highlight)
-        shade.fillColor = NSColor(calibratedRed: 0.52, green: 0.62, blue: 0.86, alpha: 0.9)
         shade.strokeColor = .clear
         shade.lineWidth = 0
         shade.zPosition = 4
         shade.position = CGPoint(x: 0, y: -1.5)
         rim.fillColor = .clear
-        rim.strokeColor = NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.52, alpha: 0.72)
         rim.blendMode = .add
         rim.lineWidth = 2.2
         rim.lineCap = .round
         rim.lineJoin = .round
         rim.zPosition = 5.1
         rim.position = CGPoint(x: 0, y: 0.6)
+        applyThemeColors()
         parent.addChild(shade)
         parent.addChild(body)
         parent.addChild(rim)
+    }
+
+    func applyThemeColors() {
+        if Cfg.isSpring {
+            // 瑞雪迎春：暖象牙白雪体 + 柔和桃金暖影 + 浓郁琥珀金高光边
+            body.fillColor = NSColor(calibratedRed: 1.0, green: 0.985, blue: 0.945, alpha: 0.97)
+            shade.fillColor = NSColor(calibratedRed: 0.84, green: 0.56, blue: 0.44, alpha: 0.80)
+            rim.strokeColor = NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.34, alpha: 0.84)
+        } else {
+            // 圣诞原色：暖白雪体 + 月夜蓝影 + 暖金烛光边
+            body.fillColor = NSColor(calibratedRed: 1.0, green: 0.985, blue: 0.955, alpha: 0.97)
+            shade.fillColor = NSColor(calibratedRed: 0.52, green: 0.62, blue: 0.86, alpha: 0.9)
+            rim.strokeColor = NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.52, alpha: 0.72)
+        }
     }
 
     private static func makeCaps(count n: Int, maxH: CGFloat) -> [CGFloat] {

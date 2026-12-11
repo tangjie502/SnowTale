@@ -2,13 +2,34 @@ import Cocoa
 import SpriteKit
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+    struct ExtraOverlay {
+        let window: OverlayWindow
+        let scene: SnowScene
+        var hiddenForFullscreen: Bool = false
+    }
+
     var window: OverlayWindow!
     var scene: SnowScene!
+    var extraOverlays: [ExtraOverlay] = []
+    var allScenes: [SnowScene] {
+        var out: [SnowScene] = []
+        if let s = scene { out.append(s) }
+        out.append(contentsOf: extraOverlays.map(\.scene))
+        return out
+    }
+    var allWindows: [OverlayWindow] {
+        var out: [OverlayWindow] = []
+        if let w = window { out.append(w) }
+        out.append(contentsOf: extraOverlays.map(\.window))
+        return out
+    }
     var statusItem: NSStatusItem!
     var statusIconView: RotatingSnowflakeView?
     var settingsPanel: SettingsPanel?
     var globalClickMonitor: Any?
     var localEventMonitor: Any?
+    var fireworkClickMonitor: Any?
+    var lastClickFireworkT: TimeInterval = 0
     var statsTimer: Timer?
     var fullscreenTimer: Timer?
     var idleTimer: Timer?
@@ -21,6 +42,8 @@ import SpriteKit
     nonisolated static let loginLabel = "com.snowtale.desktop"
 
     // Dashboard controls
+    private var themeChristmasPill: PillButton?
+    private var themeSpringPill: PillButton?
     private var statusBadgeLabel: NSTextField?
     private var statusDot: NSView?
     private var pausePill: PillButton?
@@ -65,6 +88,9 @@ import SpriteKit
     private var buddyHeaderLabel: NSTextField?
     private var buddyChips: [BuddyStepperChip] = []
     private var dockDropSwitch: ToggleSwitchView?
+    private var fireworkClickSwitch: ToggleSwitchView?
+    private var externalDisplaySwitch: ToggleSwitchView?
+    private var externalDisplayStatusLabel: NSTextField?
 
     private var plowStylePills: [PresetPill] = []
     private var plowPreviewPill: PillButton?
@@ -146,48 +172,116 @@ import SpriteKit
         do { try p.run(); p.waitUntilExit() } catch {}
     }
 
-    private func targetFrameRate() -> Int {
+    private func targetFrameRate(for screen: NSScreen? = nil) -> Int {
         if Cfg.saveBattery { return 30 }
-        let screenFPS = NSScreen.screens.first?.maximumFramesPerSecond ?? 60
+        let screenFPS = (screen ?? NSScreen.screens.first)?.maximumFramesPerSecond ?? 60
         return max(60, screenFPS)
+    }
+
+    private func makeOverlay(for screen: NSScreen, isPrimary: Bool) -> (OverlayWindow, SnowScene) {
+        let win = OverlayWindow(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+        win.hidesOnDeactivate = false
+        win.becomesKeyOnlyIfNeeded = true
+        win.isOpaque = false
+        win.backgroundColor = .clear
+        win.hasShadow = false
+        win.ignoresMouseEvents = true
+        win.sharingType = .none
+        win.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
+        win.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+
+        let view = OverlaySKView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        view.allowsTransparency = true
+        view.preferredFramesPerSecond = targetFrameRate(for: screen)
+        view.ignoresSiblingOrder = true
+
+        let sc = SnowScene(size: screen.frame.size)
+        sc.screenFrame = screen.frame
+        sc.isPrimaryScreen = isPrimary
+        sc.scaleMode = .resizeFill
+        sc.onFullscreenChange = { [weak self, weak sc] isFS in
+            guard let self = self, let sc = sc else { return }
+            self.handleFullscreenState(isFS, for: sc)
+        }
+        if isPrimary {
+            sc.onDockStatusChange = { [weak self] in
+                if self?.settingsShown == true { self?.refreshSettingsView() }
+            }
+        }
+        view.presentScene(sc)
+        win.contentView = view
+        win.setFrame(screen.frame, display: true)
+        return (win, sc)
+    }
+
+    private func tearDownExtraOverlays() {
+        for item in extraOverlays {
+            item.scene.clearAll()
+            item.scene.isPaused = true
+            (item.window.contentView as? SKView)?.isPaused = true
+            item.window.orderOut(nil)
+            item.window.contentView = nil
+        }
+        extraOverlays.removeAll()
+    }
+
+    func syncExternalDisplayOverlays() {
+        let extraScreens = Array(NSScreen.screens.dropFirst())
+        guard Cfg.syncExternalDisplays, !extraScreens.isEmpty else {
+            tearDownExtraOverlays()
+            updateFullscreenMonitorActivity()
+            refreshExternalDisplayStatusUI()
+            return
+        }
+
+        // 若副屏数量与坐标框架完全一致，则原地刷新帧率即可，避免无谓重建
+        let matchesExisting = extraOverlays.count == extraScreens.count && zip(extraOverlays, extraScreens).allSatisfy { item, scr in
+            let a = item.scene.screenFrame, b = scr.frame
+            return abs(a.minX - b.minX) < 1 && abs(a.minY - b.minY) < 1
+                && abs(a.width - b.width) < 1 && abs(a.height - b.height) < 1
+        }
+        if matchesExisting {
+            for (item, scr) in zip(extraOverlays, extraScreens) {
+                (item.window.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate(for: scr)
+            }
+            refreshExternalDisplayStatusUI()
+            return
+        }
+
+        tearDownExtraOverlays()
+        for scr in extraScreens {
+            let (win, sc) = makeOverlay(for: scr, isPrimary: false)
+            if stopRequested {
+                sc.snowfallEnabled = false
+                sc.isPaused = true
+                (win.contentView as? SKView)?.isPaused = true
+                win.orderOut(nil)
+            } else {
+                win.orderFrontRegardless()
+            }
+            extraOverlays.append(ExtraOverlay(window: win, scene: sc, hiddenForFullscreen: false))
+        }
+        updateFullscreenMonitorActivity()
+        refreshExternalDisplayStatusUI()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let screen = NSScreen.screens.first else { return }
-        window = OverlayWindow(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                               backing: .buffered, defer: false)
-        window.hidesOnDeactivate = false
-        window.becomesKeyOnlyIfNeeded = true
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.ignoresMouseEvents = true
-        window.sharingType = .none
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-
-        let view = OverlaySKView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        view.allowsTransparency = true
-        view.preferredFramesPerSecond = targetFrameRate()
-        view.ignoresSiblingOrder = true
-        scene = SnowScene(size: screen.frame.size)
-        scene.scaleMode = .resizeFill
-        scene.onFullscreenChange = { [weak self] isFS in
-            self?.handleFullscreenState(isFS)
-        }
-        scene.onDockStatusChange = { [weak self] in
-            if self?.settingsShown == true { self?.refreshSettingsView() }
-        }
-        view.presentScene(scene)
-        window.contentView = view
-        window.setFrame(screen.frame, display: true)
+        let (primaryWin, primaryScene) = makeOverlay(for: screen, isPrimary: true)
+        window = primaryWin
+        scene = primaryScene
         window.orderFrontRegardless()
 
         HolidayPlayer.shared.onStateChange = { [weak self] in
             if self?.settingsShown == true { self?.refreshMusicUI() }
         }
+        HolidayPlayer.shared.switchTheme(Cfg.theme)
 
+        syncExternalDisplayOverlays()
         setupStatusItem()
+        statusIconView?.updateThemeIcon()
+        syncFireworkClickMonitor()
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
@@ -213,48 +307,97 @@ import SpriteKit
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        removeFireworkClickMonitor()
+        removeDismissMonitors()
+        stopFullscreenMonitor()
+        tearDownExtraOverlays()
         auroraSaver.stop()
         Stats.shared.flush()
     }
 
     @objc func spaceChanged() {
-        scene.noteSpaceChange()
-        scene.dockAcc = 1.0
-        guard !scene.isPaused, !stopRequested, !hiddenForFullscreen else { return }
-        window.orderFrontRegardless()
-        (window.contentView as? SKView)?.isPaused = false
+        for sc in allScenes {
+            sc.noteSpaceChange()
+            sc.dockAcc = 1.0
+        }
+        guard !stopRequested else { return }
+        if !scene.isPaused && !hiddenForFullscreen {
+            window.orderFrontRegardless()
+            (window.contentView as? SKView)?.isPaused = false
+        }
+        for item in extraOverlays where !item.scene.isPaused && !item.hiddenForFullscreen {
+            item.window.orderFrontRegardless()
+            (item.window.contentView as? SKView)?.isPaused = false
+        }
         refreshStatusTitle()
     }
 
     @objc func suspendRendering() {
-        (window.contentView as? SKView)?.isPaused = true
+        for win in allWindows {
+            (win.contentView as? SKView)?.isPaused = true
+        }
     }
 
     @objc func resumeRendering() {
-        guard !scene.isPaused, !stopRequested, !hiddenForFullscreen else { return }
-        (window.contentView as? SKView)?.isPaused = false
+        guard !stopRequested else { return }
+        if !scene.isPaused && !hiddenForFullscreen {
+            (window.contentView as? SKView)?.isPaused = false
+        }
+        for item in extraOverlays where !item.scene.isPaused && !item.hiddenForFullscreen {
+            (item.window.contentView as? SKView)?.isPaused = false
+        }
         refreshStatusTitle()
     }
 
-    func handleFullscreenState(_ isFullscreen: Bool) {
-        if !Cfg.showOverFullscreen && isFullscreen && !stopRequested {
-            guard !hiddenForFullscreen else { return }
-            hiddenForFullscreen = true
-            (window.contentView as? SKView)?.isPaused = true
-            window.orderOut(nil)
-            startFullscreenMonitor()
-            refreshStatusTitle()
-            if settingsShown { refreshSettingsView() }
-        } else if (!isFullscreen || Cfg.showOverFullscreen) && hiddenForFullscreen {
-            hiddenForFullscreen = false
+    private func updateFullscreenMonitorActivity() {
+        let anyHidden = hiddenForFullscreen || extraOverlays.contains(where: \.hiddenForFullscreen)
+        if anyHidden {
+            if fullscreenTimer == nil { startFullscreenMonitor() }
+        } else {
             stopFullscreenMonitor()
-            if !stopRequested {
-                scene.isPaused = false
-                (window.contentView as? SKView)?.isPaused = false
-                window.orderFrontRegardless()
+        }
+    }
+
+    func handleFullscreenState(_ isFullscreen: Bool, for targetScene: SnowScene? = nil) {
+        let sc = targetScene ?? scene!
+        if sc === scene {
+            if !Cfg.showOverFullscreen && isFullscreen && !stopRequested {
+                guard !hiddenForFullscreen else { return }
+                hiddenForFullscreen = true
+                (window.contentView as? SKView)?.isPaused = true
+                window.orderOut(nil)
+                updateFullscreenMonitorActivity()
+                refreshStatusTitle()
+                if settingsShown { refreshSettingsView() }
+            } else if (!isFullscreen || Cfg.showOverFullscreen) && hiddenForFullscreen {
+                hiddenForFullscreen = false
+                updateFullscreenMonitorActivity()
+                if !stopRequested {
+                    scene.isPaused = false
+                    (window.contentView as? SKView)?.isPaused = false
+                    window.orderFrontRegardless()
+                }
+                refreshStatusTitle()
+                if settingsShown { refreshSettingsView() }
             }
-            refreshStatusTitle()
-            if settingsShown { refreshSettingsView() }
+            return
+        }
+
+        guard let idx = extraOverlays.firstIndex(where: { $0.scene === sc }) else { return }
+        if !Cfg.showOverFullscreen && isFullscreen && !stopRequested {
+            guard !extraOverlays[idx].hiddenForFullscreen else { return }
+            extraOverlays[idx].hiddenForFullscreen = true
+            (extraOverlays[idx].window.contentView as? SKView)?.isPaused = true
+            extraOverlays[idx].window.orderOut(nil)
+            updateFullscreenMonitorActivity()
+        } else if (!isFullscreen || Cfg.showOverFullscreen) && extraOverlays[idx].hiddenForFullscreen {
+            extraOverlays[idx].hiddenForFullscreen = false
+            updateFullscreenMonitorActivity()
+            if !stopRequested {
+                extraOverlays[idx].scene.isPaused = false
+                (extraOverlays[idx].window.contentView as? SKView)?.isPaused = false
+                extraOverlays[idx].window.orderFrontRegardless()
+            }
         }
     }
 
@@ -263,9 +406,17 @@ import SpriteKit
         fullscreenTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                let fs = self.detectFullscreenWindow()
-                if !fs || Cfg.showOverFullscreen {
-                    self.handleFullscreenState(fs)
+                if self.hiddenForFullscreen {
+                    let fs = self.detectFullscreenWindow(for: self.scene.screenFrame)
+                    if !fs || Cfg.showOverFullscreen {
+                        self.handleFullscreenState(fs, for: self.scene)
+                    }
+                }
+                for item in self.extraOverlays where item.hiddenForFullscreen {
+                    let fs = self.detectFullscreenWindow(for: item.scene.screenFrame)
+                    if !fs || Cfg.showOverFullscreen {
+                        self.handleFullscreenState(fs, for: item.scene)
+                    }
                 }
             }
         }
@@ -276,8 +427,14 @@ import SpriteKit
         fullscreenTimer = nil
     }
 
-    func detectFullscreenWindow() -> Bool {
-        let myDisplay = CGDisplayBounds(CGMainDisplayID())
+    func detectFullscreenWindow(for targetScreenFrame: CGRect? = nil) -> Bool {
+        let primaryH = NSScreen.screens.first?.frame.height ?? CGDisplayBounds(CGMainDisplayID()).height
+        let myDisplay: CGRect
+        if let sf = targetScreenFrame, sf.width > 0, sf.height > 0 {
+            myDisplay = CGRect(x: sf.minX, y: primaryH - sf.maxY, width: sf.width, height: sf.height)
+        } else {
+            myDisplay = CGDisplayBounds(CGMainDisplayID())
+        }
         let myPID = getpid()
         let autoHideDock = DockTracker.isAutoHideEnabled()
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
@@ -388,9 +545,20 @@ import SpriteKit
 
     func showStatusQuickMenu() {
         let menu = NSMenu()
-        let pauseItem = NSMenuItem(title: stopRequested ? "▶ 继续下雪" : "⏸ 暂停下雪", action: #selector(togglePause), keyEquivalent: "")
+        let pauseItem = NSMenuItem(
+            title: stopRequested ? ThemeStrings.quickMenuResumeTitle : ThemeStrings.quickMenuPauseTitle,
+            action: #selector(togglePause),
+            keyEquivalent: ""
+        )
         pauseItem.target = self
         menu.addItem(pauseItem)
+        let themeItem = NSMenuItem(
+            title: Cfg.isSpring ? "❄️ 切换到圣诞主题" : "🏮 切换到春节主题",
+            action: #selector(toggleThemeFromMenu),
+            keyEquivalent: ""
+        )
+        themeItem.target = self
+        menu.addItem(themeItem)
         menu.addItem(.separator())
         let quitItem = NSMenuItem(title: "退出 SnowTale", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
@@ -401,6 +569,89 @@ import SpriteKit
             btn.performClick(nil)
             self.statusItem.menu = nil
         }
+    }
+
+    @objc func toggleThemeFromMenu() {
+        switchTheme(to: Cfg.isSpring ? .christmas : .spring)
+    }
+
+    func switchTheme(to newTheme: AppTheme) {
+        guard newTheme != Cfg.theme else { return }
+        Cfg.theme = newTheme
+        statusIconView?.updateThemeIcon()
+        refreshStatusTitle()
+        for sc in allScenes { sc.applyTheme() }
+        HolidayPlayer.shared.switchTheme(newTheme)
+        syncFireworkClickMonitor()
+
+        if let p = settingsPanel {
+            let wasVisible = p.isVisible
+            let oldFrame = p.frame
+            let newContent = buildSettingsView()
+            newContent.layoutSubtreeIfNeeded()
+            let newSize = newContent.fittingSize
+            p.contentView = newContent
+            if wasVisible {
+                var x = round(oldFrame.midX - newSize.width * 0.5)
+                var y = round(oldFrame.maxY - newSize.height)
+                if let vis = (p.screen ?? NSScreen.main)?.visibleFrame, vis.width > 0 {
+                    x = max(vis.minX + 6, min(x, vis.maxX - newSize.width - 6))
+                    y = max(vis.minY + 6, y)
+                }
+                p.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: newSize), display: true)
+            } else {
+                p.setContentSize(newSize)
+            }
+        }
+    }
+
+    func syncFireworkClickMonitor() {
+        if Cfg.isSpring && Cfg.fireworkClickEnabled {
+            guard fireworkClickMonitor == nil else { return }
+            // 纯被动全局监听：绝不拦截/吞掉其他应用的鼠标点击
+            fireworkClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleGlobalFireworkClick()
+                }
+            }
+        } else {
+            removeFireworkClickMonitor()
+        }
+    }
+
+    func removeFireworkClickMonitor() {
+        if let m = fireworkClickMonitor {
+            NSEvent.removeMonitor(m)
+            fireworkClickMonitor = nil
+        }
+    }
+
+    private func handleGlobalFireworkClick() {
+        guard Cfg.isSpring, Cfg.fireworkClickEnabled,
+              !stopRequested, !auroraSaver.isActive else { return }
+        let pt = NSEvent.mouseLocation
+        if isPointOverSettings(pt) { return }
+
+        // 按点击位置路由到对应屏幕的场景（主屏或同步中的外接屏）
+        var targetScene: SnowScene? = nil
+        if scene.screenFrame.contains(pt) && !hiddenForFullscreen && !scene.isPaused && !scene.hasFullscreenApp {
+            targetScene = scene
+        } else {
+            for item in extraOverlays where item.scene.screenFrame.contains(pt) {
+                if !item.hiddenForFullscreen && !item.scene.isPaused && !item.scene.hasFullscreenApp {
+                    targetScene = item.scene
+                }
+                break
+            }
+        }
+        guard let sc = targetScene else { return }
+        // 跳过该屏幕顶部菜单栏区域点击，避免开关菜单栏图标时误放烟花
+        if let hosting = sc.hostingScreen(), pt.y > hosting.visibleFrame.maxY { return }
+        let now = CACurrentMediaTime()
+        guard now - lastClickFireworkT >= 0.28 else { return }
+        lastClickFireworkT = now
+        let localPt = CGPoint(x: pt.x - sc.screenFrame.minX, y: pt.y - sc.screenFrame.minY)
+        sc.spawnSpringFirework(at: localPt, withTrail: false, playSound: true)
     }
 
     func openSettings() {
@@ -454,7 +705,8 @@ import SpriteKit
             self.closeSettings()
         }
         localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseDown) { [weak self] event in
-            if let self = self, self.settingsShown, let w = event.window, w === self.window {
+            if let self = self, self.settingsShown, let w = event.window,
+               self.allWindows.contains(where: { $0 === w }) {
                 self.closeSettings()
             }
             return event
@@ -561,70 +813,126 @@ import SpriteKit
             root.trailingAnchor.constraint(equalTo: outer.trailingAnchor),
         ])
 
-        // 1. 顶部圣诞贺卡标题栏（标题 + 统计 + 暂停/继续 + 退出）
+        // 1. 顶部双主题贺卡标题栏（标题 + 圣诞/春节分段切换 + 暂停/继续 + 退出 + 副标题与统计）
         let heroCard = CardView(radius: 12,
-                                bg: NSColor(calibratedRed: 0.16, green: 0.20, blue: 0.38, alpha: 0.88),
-                                border: PanelTheme.accentGold.withAlphaComponent(0.42))
+                                bg: PanelTheme.heroBg,
+                                border: PanelTheme.accentGold.withAlphaComponent(0.46))
+        let heroVStack = NSStackView()
+        heroVStack.orientation = .vertical
+        heroVStack.alignment = .leading
+        heroVStack.spacing = 5.5
+        heroVStack.edgeInsets = NSEdgeInsets(top: 8, left: 11, bottom: 7.5, right: 10)
+        heroVStack.translatesAutoresizingMaskIntoConstraints = false
+        heroCard.addSubview(heroVStack)
+        NSLayoutConstraint.activate([
+            heroVStack.topAnchor.constraint(equalTo: heroCard.topAnchor),
+            heroVStack.bottomAnchor.constraint(equalTo: heroCard.bottomAnchor),
+            heroVStack.leadingAnchor.constraint(equalTo: heroCard.leadingAnchor),
+            heroVStack.trailingAnchor.constraint(equalTo: heroCard.trailingAnchor),
+        ])
+
         let heroRow = NSStackView()
         heroRow.orientation = .horizontal
         heroRow.alignment = .centerY
-        heroRow.spacing = 8
-        heroRow.edgeInsets = NSEdgeInsets(top: 8.5, left: 11, bottom: 8.5, right: 10)
-        heroRow.translatesAutoresizingMaskIntoConstraints = false
-        heroCard.addSubview(heroRow)
-        NSLayoutConstraint.activate([
-            heroRow.topAnchor.constraint(equalTo: heroCard.topAnchor),
-            heroRow.bottomAnchor.constraint(equalTo: heroCard.bottomAnchor),
-            heroRow.leadingAnchor.constraint(equalTo: heroCard.leadingAnchor),
-            heroRow.trailingAnchor.constraint(equalTo: heroCard.trailingAnchor),
-        ])
+        heroRow.spacing = 6.5
 
-        let titleTf = makeLabel("🎄 SnowTale", size: 15.5, weight: .bold)
+        let titleTf = makeLabel(ThemeStrings.heroTitle, size: 14.5, weight: .bold)
+
+        // 精致分段双主题切换胶囊（❄️ 圣诞 / 🏮 春节）
+        let themeWrap = CardView(radius: 13,
+                                 bg: NSColor(calibratedWhite: 0, alpha: 0.24),
+                                 border: PanelTheme.accentGold.withAlphaComponent(0.32))
+        let themeRow = NSStackView()
+        themeRow.orientation = .horizontal
+        themeRow.alignment = .centerY
+        themeRow.spacing = 2
+        themeRow.edgeInsets = NSEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
+        themeRow.translatesAutoresizingMaskIntoConstraints = false
+        themeWrap.addSubview(themeRow)
+        NSLayoutConstraint.activate([
+            themeRow.topAnchor.constraint(equalTo: themeWrap.topAnchor),
+            themeRow.bottomAnchor.constraint(equalTo: themeWrap.bottomAnchor),
+            themeRow.leadingAnchor.constraint(equalTo: themeWrap.leadingAnchor),
+            themeRow.trailingAnchor.constraint(equalTo: themeWrap.trailingAnchor),
+        ])
+        let xmasBtn = PillButton(title: AppTheme.christmas.shortLabel, size: 10.5, weight: .semibold,
+                                 textColor: PanelTheme.titleText,
+                                 bg: .clear,
+                                 activeBg: NSColor(calibratedRed: 0.24, green: 0.56, blue: 0.92, alpha: 0.85),
+                                 radius: 10.5, height: 22)
+        xmasBtn.layer?.borderWidth = 0
+        xmasBtn.onTap = { [weak self] in self?.switchTheme(to: .christmas) }
+        themeChristmasPill = xmasBtn
+
+        let springBtn = PillButton(title: AppTheme.spring.shortLabel, size: 10.5, weight: .semibold,
+                                   textColor: PanelTheme.titleText,
+                                   bg: .clear,
+                                   activeBg: NSColor(calibratedRed: 0.86, green: 0.16, blue: 0.16, alpha: 0.92),
+                                   radius: 10.5, height: 22)
+        springBtn.layer?.borderWidth = 0
+        springBtn.onTap = { [weak self] in self?.switchTheme(to: .spring) }
+        themeSpringPill = springBtn
+
+        themeRow.addArrangedSubview(xmasBtn)
+        themeRow.addArrangedSubview(springBtn)
+
+        let pauseBtn = PillButton(title: "⏸ 暂停", size: 11, weight: .semibold,
+                                  textColor: .white,
+                                  bg: PanelTheme.accentRed.withAlphaComponent(0.92),
+                                  activeBg: PanelTheme.accentMint.withAlphaComponent(0.92),
+                                  radius: 13, height: 25)
+        pauseBtn.onTap = { [weak self] in self?.togglePause() }
+        pausePill = pauseBtn
+
+        let quitBtn = PillButton(title: "✖", size: 11, weight: .bold,
+                                 bg: NSColor(calibratedWhite: 1, alpha: 0.09),
+                                 radius: 13, height: 25)
+        quitBtn.onTap = { [weak self] in self?.quitApp() }
+
+        let hSpacer = NSView()
+        hSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        heroRow.addArrangedSubview(titleTf)
+        heroRow.addArrangedSubview(hSpacer)
+        heroRow.addArrangedSubview(themeWrap)
+        heroRow.addArrangedSubview(pauseBtn)
+        heroRow.addArrangedSubview(quitBtn)
+
+        let heroSubRow = NSStackView()
+        heroSubRow.orientation = .horizontal
+        heroSubRow.alignment = .centerY
+        heroSubRow.spacing = 6
+
         let sDot = NSView()
         sDot.wantsLayer = true
         sDot.layer?.cornerRadius = 3.5
         sDot.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([sDot.widthAnchor.constraint(equalToConstant: 7), sDot.heightAnchor.constraint(equalToConstant: 7)])
         statusDot = sDot
-        let sLbl = makeLabel("正在飘雪", size: 10, weight: .medium, color: PanelTheme.subText)
+        let sLbl = makeLabel(ThemeStrings.statusSnowing, size: 10, weight: .medium, color: PanelTheme.subText)
         statusBadgeLabel = sLbl
-        let statusLine = NSStackView(views: [sDot, sLbl])
-        statusLine.orientation = .horizontal
-        statusLine.alignment = .centerY
-        statusLine.spacing = 5
-        let titleCol = NSStackView(views: [titleTf, statusLine])
-        titleCol.orientation = .vertical
-        titleCol.alignment = .leading
-        titleCol.spacing = 1.5
+        let subDesc = makeLabel("·  \(ThemeStrings.subtitle)", size: 9.5, weight: .regular, color: PanelTheme.subText.withAlphaComponent(0.75))
 
-        let (c1, n1) = inlineStatChip(icon: "❄️")
-        let (c2, n2) = inlineStatChip(icon: "⛄")
-        let (c3, n3) = inlineStatChip(icon: "🚜")
+        let (c1, n1) = inlineStatChip(icon: ThemeStrings.statFlakesIcon)
+        let (c2, n2) = inlineStatChip(icon: ThemeStrings.statSnowmanIcon)
+        let (c3, n3) = inlineStatChip(icon: ThemeStrings.statPlowIcon)
         flakesStatChip = n1; snowmenStatChip = n2; tripsStatChip = n3
         let chipRow = NSStackView(views: [c1, c2, c3])
         chipRow.orientation = .horizontal
         chipRow.spacing = 5
 
-        let pauseBtn = PillButton(title: "⏸ 暂停", size: 11, weight: .semibold,
-                                  textColor: .white,
-                                  bg: PanelTheme.accentRed.withAlphaComponent(0.92),
-                                  activeBg: PanelTheme.accentMint.withAlphaComponent(0.92),
-                                  radius: 13, height: 26)
-        pauseBtn.onTap = { [weak self] in self?.togglePause() }
-        pausePill = pauseBtn
+        let hSpacer2 = NSView()
+        hSpacer2.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        heroSubRow.addArrangedSubview(sDot)
+        heroSubRow.addArrangedSubview(sLbl)
+        heroSubRow.addArrangedSubview(subDesc)
+        heroSubRow.addArrangedSubview(hSpacer2)
+        heroSubRow.addArrangedSubview(chipRow)
 
-        let quitBtn = PillButton(title: "✖", size: 11, weight: .bold,
-                                 bg: NSColor(calibratedWhite: 1, alpha: 0.09),
-                                 radius: 13, height: 26)
-        quitBtn.onTap = { [weak self] in self?.quitApp() }
+        heroVStack.addArrangedSubview(heroRow)
+        heroVStack.addArrangedSubview(heroSubRow)
+        heroRow.widthAnchor.constraint(equalTo: heroVStack.widthAnchor, constant: -21).isActive = true
+        heroSubRow.widthAnchor.constraint(equalTo: heroVStack.widthAnchor, constant: -21).isActive = true
 
-        let hSpacer = NSView()
-        hSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        heroRow.addArrangedSubview(titleCol)
-        heroRow.addArrangedSubview(chipRow)
-        heroRow.addArrangedSubview(hSpacer)
-        heroRow.addArrangedSubview(pauseBtn)
-        heroRow.addArrangedSubview(quitBtn)
         root.addArrangedSubview(heroCard)
         heroCard.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -26).isActive = true
 
@@ -644,24 +952,30 @@ import SpriteKit
             return col
         }
 
-        let wTog = StripTogglePill(icon: "🏠", title: "窗口积雪", accent: PanelTheme.accentCyan)
+        let wTog = StripTogglePill(icon: "🏠", title: ThemeStrings.windowSnowToggle, accent: PanelTheme.accentCyan)
         wTog.onTap = { [weak self] in self?.toggleSnowOnWindows() }
-        let wAct = ActionStripButton(icon: "💨", title: "摇落积雪", accent: PanelTheme.accentCyan)
+        let wAct = ActionStripButton(icon: "💨", title: ThemeStrings.shakeSnowAction, accent: PanelTheme.accentCyan)
         wAct.onTap = { [weak self] in self?.shakeItOffNow() }
 
-        let dTog = StripTogglePill(icon: "🏔️", title: "Dock 积雪", accent: PanelTheme.accentRed)
+        let dTog = StripTogglePill(icon: "🏔️", title: ThemeStrings.dockSnowToggle, accent: PanelTheme.accentRed)
         dTog.onTap = { [weak self] in self?.toggleSnowOnDock() }
-        let dAct = ActionStripButton(icon: "🌨️", title: "暴雪爆发", accent: PanelTheme.accentRed)
-        dAct.onTap = { [weak self] in self?.snowBurstNow() }
+        let dAct = ActionStripButton(icon: ThemeStrings.burstActionIcon, title: ThemeStrings.burstActionTitle, accent: PanelTheme.accentRed)
+        dAct.onTap = { [weak self] in
+            if Cfg.isSpring {
+                self?.launchFireworkShowNow()
+            } else {
+                self?.snowBurstNow()
+            }
+        }
 
-        let pTog = StripTogglePill(icon: "🚜", title: "自动铲雪", accent: PanelTheme.accentGold)
+        let pTog = StripTogglePill(icon: ThemeStrings.autoPlowToggleIcon, title: ThemeStrings.autoPlowToggleTitle, accent: PanelTheme.accentGold)
         pTog.onTap = { [weak self] in self?.toggleAutoClear() }
-        let pAct = ActionStripButton(icon: "🚜", title: "立即铲雪", accent: PanelTheme.accentGold)
+        let pAct = ActionStripButton(icon: ThemeStrings.sweepNowActionIcon, title: ThemeStrings.sweepNowActionTitle, accent: PanelTheme.accentGold)
         pAct.onTap = { [weak self] in self?.sweepNow() }
 
-        let bTog = StripTogglePill(icon: "⛄", title: "雪球雪人", accent: PanelTheme.accentMint)
+        let bTog = StripTogglePill(icon: ThemeStrings.snowballsToggleIcon, title: ThemeStrings.snowballsToggleTitle, accent: PanelTheme.accentMint)
         bTog.onTap = { [weak self] in self?.toggleSnowballs() }
-        let bAct = ActionStripButton(icon: "⛄", title: "堆个雪人", accent: PanelTheme.accentMint)
+        let bAct = ActionStripButton(icon: ThemeStrings.buildSnowmanActionIcon, title: ThemeStrings.buildSnowmanActionTitle, accent: PanelTheme.accentMint)
         bAct.onTap = { [weak self] in self?.buildSnowmanNow() }
 
         winToggle = wTog; dockToggle = dTog; plowToggle = pTog; ballsToggle = bTog
@@ -709,8 +1023,8 @@ import SpriteKit
         mHeader.orientation = .horizontal
         mHeader.alignment = .centerY
         mHeader.spacing = 5
-        let mTag = makeLabel("🎵 圣诞八音盒", size: 11, weight: .bold, color: PanelTheme.accentGold)
-        let creditsBtn = PillButton(title: "鸣谢", size: 9.5, weight: .medium,
+        let mTag = makeLabel(ThemeStrings.musicCardTitle, size: 11, weight: .bold, color: PanelTheme.accentGold)
+        let creditsBtn = PillButton(title: ThemeStrings.musicCreditsTitle, size: 9.5, weight: .medium,
                                     bg: NSColor(calibratedWhite: 1, alpha: 0.06),
                                     radius: 8, height: 19)
         creditsBtn.onTap = { [weak self] in self?.showMusicCredits() }
@@ -820,8 +1134,8 @@ import SpriteKit
         let partyHeader = NSStackView()
         partyHeader.orientation = .horizontal
         partyHeader.alignment = .centerY
-        let partyTag = makeLabel("🎅 圣诞伙伴与装饰", size: 11, weight: .bold, color: PanelTheme.accentGold)
-        let santaAutoBtn = PillButton(title: "定时附带圣诞老人", size: 9.2, weight: .medium,
+        let partyTag = makeLabel(ThemeStrings.partyCardTitle, size: 11, weight: .bold, color: PanelTheme.accentGold)
+        let santaAutoBtn = PillButton(title: ThemeStrings.flybyToggleTitle, size: 9.2, weight: .medium,
                                       activeBg: PanelTheme.accentRed.withAlphaComponent(0.38),
                                       showDot: true, radius: 8, height: 19)
         santaAutoBtn.onTap = { [weak self] in self?.toggleSantaWithReindeer() }
@@ -838,15 +1152,15 @@ import SpriteKit
         deerTop.orientation = .horizontal
         deerTop.spacing = 4.5
         deerTop.alignment = .centerY
-        let summonSantaBtn = PillButton(title: "🎅 圣诞老人驾临", size: 10, weight: .semibold,
+        let summonSantaBtn = PillButton(title: ThemeStrings.summonLeadButtonTitle, size: 10, weight: .semibold,
                                         bg: PanelTheme.accentRed.withAlphaComponent(0.85),
                                         radius: 10, height: 23)
         summonSantaBtn.onTap = { [weak self] in self?.summonSantaNow() }
-        let flyBtn = PillButton(title: "🦌 放飞", size: 10, weight: .semibold,
+        let flyBtn = PillButton(title: ThemeStrings.flySecondaryButtonTitle, size: 10, weight: .semibold,
                                 bg: NSColor(calibratedWhite: 1, alpha: 0.10),
                                 radius: 10, height: 23)
         flyBtn.onTap = { [weak self] in self?.flyNow() }
-        let jingleBtn = PillButton(title: "🔔 铃", size: 10, weight: .medium,
+        let jingleBtn = PillButton(title: ThemeStrings.jingleButtonTitle, size: 10, weight: .medium,
                                    activeBg: PanelTheme.accentGold.withAlphaComponent(0.35),
                                    showDot: true, radius: 10, height: 23)
         jingleBtn.onTap = { [weak self] in self?.toggleJingle() }
@@ -890,8 +1204,8 @@ import SpriteKit
         treeTopRow.orientation = .horizontal
         treeTopRow.alignment = .centerY
         treeTopRow.spacing = 4
-        let treeLbl = makeLabel("🎄 圣诞树", size: 10.5, weight: .semibold)
-        let addTreeBtn = PillButton(title: "+ 加树", size: 9, weight: .semibold,
+        let treeLbl = makeLabel(ThemeStrings.treeTitle, size: 10.5, weight: .semibold)
+        let addTreeBtn = PillButton(title: ThemeStrings.addTreeButtonTitle, size: 9, weight: .semibold,
                                     bg: PanelTheme.accentMint.withAlphaComponent(0.28),
                                     radius: 7, height: 19)
         addTreeBtn.onTap = { [weak self] in self?.addTreeNow() }
@@ -939,15 +1253,15 @@ import SpriteKit
         partyStack.addArrangedSubview(treePosRow)
         treePosRow.widthAnchor.constraint(equalTo: partyStack.widthAnchor, constant: -20).isActive = true
 
-        // 圣诞伙伴团总开关 + 6 位角色自由留/加增减胶囊（点 − 移出 / 点中切留去 / 点 + 增员）
+        // 伙伴团总开关 + 6 位角色自由留/加增减胶囊（点 − 移出 / 点中切留去 / 点 + 增员）
         let pupRow = NSStackView()
         pupRow.orientation = .horizontal
         pupRow.alignment = .centerY
         pupRow.spacing = 6
         let totalB = Cfg.buddyCounts.reduce(0, +)
-        let pupT1 = makeLabel("🐾 圣诞伙伴团（\(totalB)位）", size: 10.5, weight: .semibold)
+        let pupT1 = makeLabel("\(ThemeStrings.buddyGroupPrefix)（\(totalB)位）", size: 10.5, weight: .semibold)
         buddyHeaderLabel = pupT1
-        let pupT2 = makeLabel("点 −/+ 选留加，拖拽甩飞开伞/吸侧壁", size: 8.5, color: PanelTheme.subText)
+        let pupT2 = makeLabel(ThemeStrings.buddyGroupHint, size: 8.5, color: PanelTheme.subText)
         let pupTextCol = NSStackView(views: [pupT1, pupT2])
         pupTextCol.orientation = .vertical
         pupTextCol.alignment = .leading
@@ -970,18 +1284,23 @@ import SpriteKit
         buddyRowsStack.spacing = 4
         buddyRowsStack.alignment = .leading
         buddyChips.removeAll()
-        let buddyGroups: [[(SnowScene.BuddyKind, String)]] = [
-            [(.puppy, "🐶"), (.penguin, "🐧"), (.reindeer, "🦌")],
-            [(.gingerbread, "🧁"), (.polarBear, "🐻‍❄️"), (.elf, "🧝")],
+        let emojis = ThemeStrings.buddyEmojis
+        let names = ThemeStrings.buddyNames
+        let buddyGroups: [[SnowScene.BuddyKind]] = [
+            [.puppy, .penguin, .reindeer],
+            [.gingerbread, .polarBear, .elf],
         ]
         for group in buddyGroups {
             let row = NSStackView()
             row.orientation = .horizontal
             row.distribution = .fillEqually
             row.spacing = 4
-            for (kind, emoji) in group {
-                let cnt = Cfg.buddyCounts.indices.contains(kind.rawValue) ? Cfg.buddyCounts[kind.rawValue] : 1
+            for kind in group {
+                let idx = kind.rawValue
+                let cnt = Cfg.buddyCounts.indices.contains(idx) ? Cfg.buddyCounts[idx] : 1
+                let emoji = emojis.indices.contains(idx) ? emojis[idx] : "🐾"
                 let chip = BuddyStepperChip(icon: emoji, count: cnt)
+                if names.indices.contains(idx) { chip.toolTip = names[idx] }
                 chip.onDelta = { [weak self] delta in self?.adjustBuddy(kind, delta: delta) }
                 row.addArrangedSubview(chip)
                 buddyChips.append(chip)
@@ -1017,7 +1336,7 @@ import SpriteKit
             weatherStack.leadingAnchor.constraint(equalTo: weatherCard.leadingAnchor),
             weatherStack.trailingAnchor.constraint(equalTo: weatherCard.trailingAnchor),
         ])
-        weatherStack.addArrangedSubview(makeLabel("🌨️ 天气微调", size: 11, weight: .bold, color: PanelTheme.accentGold))
+        weatherStack.addArrangedSubview(makeLabel(ThemeStrings.weatherCardTitle, size: 11, weight: .bold, color: PanelTheme.accentGold))
 
         let (sfRow, sfSlider, sfBadge) = sliderRow(
             title: "下雪强度", min: 40, max: 950, value: Double(Cfg.targetFlakes),
@@ -1086,8 +1405,8 @@ import SpriteKit
         let plowHeader = NSStackView()
         plowHeader.orientation = .horizontal
         plowHeader.alignment = .centerY
-        let plowTitle = makeLabel("🚜 铲雪车涂装与速度", size: 11, weight: .bold, color: PanelTheme.accentGold)
-        let previewBtn = PillButton(title: "调配实时出车", size: 9.2, weight: .medium,
+        let plowTitle = makeLabel(ThemeStrings.plowCardTitle, size: 11, weight: .bold, color: PanelTheme.accentGold)
+        let previewBtn = PillButton(title: ThemeStrings.plowPreviewButtonTitle, size: 9.2, weight: .medium,
                                     activeBg: PanelTheme.accentMint.withAlphaComponent(0.28),
                                     showDot: true, radius: 8, height: 19)
         previewBtn.onTap = { [weak self] in self?.togglePlowLivePreview() }
@@ -1104,15 +1423,21 @@ import SpriteKit
         plowStylesRow.orientation = .horizontal
         plowStylesRow.distribution = .fillEqually
         plowStylesRow.spacing = 5
-        let plowDefs: [(String, [NSColor], NSColor)] = [
-            ("经典黄", [NSColor(calibratedRed: 0.96, green: 0.72, blue: 0.14, alpha: 1), .black], PanelTheme.accentGold),
-            ("圣诞红", [NSColor(calibratedRed: 0.84, green: 0.14, blue: 0.18, alpha: 1), .white], PanelTheme.accentRed),
-            ("姜饼糖", [NSColor(calibratedRed: 0.64, green: 0.36, blue: 0.18, alpha: 1), NSColor(calibratedRed: 0.95, green: 0.25, blue: 0.30, alpha: 1), .white], PanelTheme.accentMint),
-            ("冰晶雪", [NSColor(calibratedRed: 0.38, green: 0.74, blue: 0.98, alpha: 1), .white], PanelTheme.accentCyan),
+        let plowNames = ThemeStrings.plowPresets
+        let plowColors: [([NSColor], NSColor)] = Cfg.isSpring ? [
+            ([NSColor(calibratedRed: 0.90, green: 0.16, blue: 0.16, alpha: 1), PanelTheme.accentGold], PanelTheme.accentRed),
+            ([NSColor(calibratedRed: 0.22, green: 0.78, blue: 0.56, alpha: 1), PanelTheme.accentGold, .white], PanelTheme.accentMint),
+            ([NSColor(calibratedRed: 0.98, green: 0.36, blue: 0.22, alpha: 1), .white, PanelTheme.accentGold], PanelTheme.accentCyan),
+            ([NSColor(calibratedRed: 0.86, green: 0.18, blue: 0.26, alpha: 1), PanelTheme.accentAmber, .white], PanelTheme.accentGold),
+        ] : [
+            ([NSColor(calibratedRed: 0.96, green: 0.72, blue: 0.14, alpha: 1), .black], PanelTheme.accentGold),
+            ([NSColor(calibratedRed: 0.84, green: 0.14, blue: 0.18, alpha: 1), .white], PanelTheme.accentRed),
+            ([NSColor(calibratedRed: 0.64, green: 0.36, blue: 0.18, alpha: 1), NSColor(calibratedRed: 0.95, green: 0.25, blue: 0.30, alpha: 1), .white], PanelTheme.accentMint),
+            ([NSColor(calibratedRed: 0.38, green: 0.74, blue: 0.98, alpha: 1), .white], PanelTheme.accentCyan),
         ]
         plowStylePills.removeAll()
-        for (idx, item) in plowDefs.enumerated() {
-            let p = PresetPill(title: item.0, dots: item.1, activeColor: item.2)
+        for idx in 0..<min(plowNames.count, plowColors.count) {
+            let p = PresetPill(title: plowNames[idx], dots: plowColors[idx].0, activeColor: plowColors[idx].1)
             p.onTap = { [weak self] in self?.selectPlowStyle(idx) }
             plowStylesRow.addArrangedSubview(p)
             plowStylePills.append(p)
@@ -1121,7 +1446,7 @@ import SpriteKit
         plowStylesRow.widthAnchor.constraint(equalTo: plowStack.widthAnchor, constant: -20).isActive = true
 
         let (psRow, psSlider, psBadge) = sliderRow(
-            title: "推车速度", min: 0.5, max: 2.2, value: Double(Cfg.plowSpeedScale),
+            title: ThemeStrings.plowSpeedTitle, min: 0.5, max: 2.2, value: Double(Cfg.plowSpeedScale),
             leftHint: "悠闲", rightHint: "疾风",
             symbol: {
                 if #available(macOS 14.0, *) { return "gauge.with.dots.needle.67percent" }
@@ -1181,7 +1506,7 @@ import SpriteKit
         let gHeader = NSStackView()
         gHeader.orientation = .horizontal
         gHeader.alignment = .centerY
-        let gTitle = makeLabel("✨ 顶部彩灯", size: 11, weight: .bold, color: PanelTheme.accentGold)
+        let gTitle = makeLabel(ThemeStrings.garlandCardTitle, size: 11, weight: .bold, color: PanelTheme.accentGold)
         let gSpacer = NSView()
         gSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let gSwitch = ToggleSwitchView()
@@ -1199,19 +1524,26 @@ import SpriteKit
         presetsRow.orientation = .horizontal
         presetsRow.distribution = .fillEqually
         presetsRow.spacing = 5
-        let presetDefs: [(String, [NSColor])] = [
-            ("经典", [.systemRed, .systemYellow, .systemGreen, .systemBlue]),
-            ("暖光", [NSColor(calibratedRed: 1, green: 0.85, blue: 0.5, alpha: 1),
-                    NSColor(calibratedRed: 1, green: 0.72, blue: 0.3, alpha: 1),
-                    NSColor(calibratedRed: 1, green: 0.92, blue: 0.7, alpha: 1)]),
-            ("冰晶", [NSColor(calibratedRed: 0.6, green: 0.86, blue: 1, alpha: 1),
-                    NSColor(calibratedRed: 0.35, green: 0.68, blue: 1, alpha: 1),
-                    .white]),
-            ("糖果", [.systemPink, .systemMint, .systemRed, .white]),
+        let presetNames = ThemeStrings.garlandPresets
+        let presetDots: [[NSColor]] = Cfg.isSpring ? [
+            [NSColor(calibratedRed: 0.96, green: 0.18, blue: 0.18, alpha: 1), PanelTheme.accentGold],
+            [NSColor(calibratedRed: 1.00, green: 0.64, blue: 0.16, alpha: 1), PanelTheme.accentGold,
+             NSColor(calibratedRed: 1.00, green: 0.88, blue: 0.56, alpha: 1)],
+            [NSColor(calibratedRed: 1.00, green: 0.48, blue: 0.62, alpha: 1), PanelTheme.accentGold, .white],
+            [NSColor(calibratedRed: 0.22, green: 0.84, blue: 0.56, alpha: 1), PanelTheme.accentGold, PanelTheme.accentRed],
+        ] : [
+            [.systemRed, .systemYellow, .systemGreen, .systemBlue],
+            [NSColor(calibratedRed: 1, green: 0.85, blue: 0.5, alpha: 1),
+             NSColor(calibratedRed: 1, green: 0.72, blue: 0.3, alpha: 1),
+             NSColor(calibratedRed: 1, green: 0.92, blue: 0.7, alpha: 1)],
+            [NSColor(calibratedRed: 0.6, green: 0.86, blue: 1, alpha: 1),
+             NSColor(calibratedRed: 0.35, green: 0.68, blue: 1, alpha: 1),
+             .white],
+            [.systemPink, .systemMint, .systemRed, .white],
         ]
         presetPills.removeAll()
-        for (idx, item) in presetDefs.enumerated() {
-            let pill = PresetPill(title: item.0, dots: item.1, activeColor: PanelTheme.accentCyan)
+        for idx in 0..<min(presetNames.count, presetDots.count) {
+            let pill = PresetPill(title: presetNames[idx], dots: presetDots[idx], activeColor: PanelTheme.accentCyan)
             pill.onTap = { [weak self] in self?.selectGarlandPreset(idx) }
             presetsRow.addArrangedSubview(pill)
             presetPills.append(pill)
@@ -1253,6 +1585,33 @@ import SpriteKit
         garlandStack.addArrangedSubview(fsRow)
         fsRow.widthAnchor.constraint(equalTo: garlandStack.widthAnchor, constant: -20).isActive = true
 
+        // 外接屏同步开关（主屏 + 所有扩展屏同步飘雪、互动、点击烟花与屏保）
+        let extRow = NSStackView()
+        extRow.orientation = .horizontal
+        extRow.alignment = .centerY
+        extRow.spacing = 6
+        let extraCnt = max(0, NSScreen.screens.count - 1)
+        let extT1 = makeLabel("🖥️ \(ThemeStrings.externalDisplayTitle)", size: 10.5, weight: .semibold)
+        let extT2 = makeLabel(ThemeStrings.externalDisplayStatus(extraCount: extraCnt, enabled: Cfg.syncExternalDisplays),
+                              size: 8.5, color: PanelTheme.subText)
+        externalDisplayStatusLabel = extT2
+        let extCol = NSStackView(views: [extT1, extT2])
+        extCol.orientation = .vertical
+        extCol.alignment = .leading
+        extCol.spacing = 0.5
+        let extSw = ToggleSwitchView()
+        extSw.onTint = PanelTheme.accentMint
+        extSw.isOn = Cfg.syncExternalDisplays
+        extSw.onTap = { [weak self] in self?.toggleSyncExternalDisplays() }
+        externalDisplaySwitch = extSw
+        let extSp = NSView()
+        extSp.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        extRow.addArrangedSubview(extCol)
+        extRow.addArrangedSubview(extSp)
+        extRow.addArrangedSubview(extSw)
+        garlandStack.addArrangedSubview(extRow)
+        extRow.widthAnchor.constraint(equalTo: garlandStack.widthAnchor, constant: -20).isActive = true
+
         // Dock 放大是否震落积雪与雪球开关（默认关闭，防止鼠标轻触 Dock 误震落雪球）
         let ddDockRow = NSStackView()
         ddDockRow.orientation = .horizontal
@@ -1276,6 +1635,32 @@ import SpriteKit
         ddDockRow.addArrangedSubview(ddSw)
         garlandStack.addArrangedSubview(ddDockRow)
         ddDockRow.widthAnchor.constraint(equalTo: garlandStack.widthAnchor, constant: -20).isActive = true
+
+        fireworkClickSwitch = nil
+        if Cfg.isSpring {
+            let fwRow = NSStackView()
+            fwRow.orientation = .horizontal
+            fwRow.alignment = .centerY
+            fwRow.spacing = 6
+            let fwt1 = makeLabel(ThemeStrings.fireworkClickTitle, size: 10.5, weight: .semibold)
+            let fwt2 = makeLabel(ThemeStrings.fireworkClickHint, size: 8.5, color: PanelTheme.subText)
+            let fwCol = NSStackView(views: [fwt1, fwt2])
+            fwCol.orientation = .vertical
+            fwCol.alignment = .leading
+            fwCol.spacing = 0.5
+            let fwSw = ToggleSwitchView()
+            fwSw.onTint = PanelTheme.accentRed
+            fwSw.isOn = Cfg.fireworkClickEnabled
+            fwSw.onTap = { [weak self] in self?.toggleFireworkClick() }
+            fireworkClickSwitch = fwSw
+            let fwSp = NSView()
+            fwSp.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            fwRow.addArrangedSubview(fwCol)
+            fwRow.addArrangedSubview(fwSp)
+            fwRow.addArrangedSubview(fwSw)
+            garlandStack.addArrangedSubview(fwRow)
+            fwRow.widthAnchor.constraint(equalTo: garlandStack.widthAnchor, constant: -20).isActive = true
+        }
 
         rightCol.addArrangedSubview(garlandCard)
         garlandCard.widthAnchor.constraint(equalTo: rightCol.widthAnchor).isActive = true
@@ -1301,7 +1686,7 @@ import SpriteKit
         logBtn.onTap = { [weak self] in self?.toggleLogin() }
         loginPill = logBtn
 
-        let saverBtn = PillButton(title: "🎄 圣诞屏保", size: 10, weight: .semibold,
+        let saverBtn = PillButton(title: ThemeStrings.screensaverButtonTitle, size: 10, weight: .semibold,
                                   bg: PanelTheme.accentViolet.withAlphaComponent(0.34),
                                   radius: 12, height: 23)
         saverBtn.onTap = { [weak self] in self?.startAuroraScreensaverNow() }
@@ -1329,7 +1714,7 @@ import SpriteKit
         }
         axPill = axBtn
 
-        let tipTf = makeLabel("拖动雪球叠三层可成雪人 · 点击小狗互动", size: 9.5, color: PanelTheme.subText)
+        let tipTf = makeLabel(ThemeStrings.footerTip, size: 9.5, color: PanelTheme.subText)
         tipLabel = tipTf
 
         let fSp = NSView()
@@ -1361,18 +1746,21 @@ import SpriteKit
     // MARK: - 控件状态同步
 
     func refreshSettingsView() {
+        themeChristmasPill?.isSelectedState = !Cfg.isSpring
+        themeSpringPill?.isSelectedState = Cfg.isSpring
+
         if stopRequested {
-            statusBadgeLabel?.stringValue = "已暂停"
+            statusBadgeLabel?.stringValue = ThemeStrings.statusPaused
             statusDot?.layer?.backgroundColor = NSColor.systemGray.cgColor
             pausePill?.setTitle("▶ 继续")
             pausePill?.isSelectedState = true
         } else if hiddenForFullscreen {
-            statusBadgeLabel?.stringValue = "全屏省电中"
+            statusBadgeLabel?.stringValue = ThemeStrings.statusHiddenFullscreen
             statusDot?.layer?.backgroundColor = PanelTheme.accentGold.cgColor
             pausePill?.setTitle("⏸ 暂停")
             pausePill?.isSelectedState = false
         } else {
-            statusBadgeLabel?.stringValue = "正在飘雪"
+            statusBadgeLabel?.stringValue = ThemeStrings.statusSnowing
             statusDot?.layer?.backgroundColor = PanelTheme.accentMint.cgColor
             pausePill?.setTitle("⏸ 暂停")
             pausePill?.isSelectedState = false
@@ -1424,7 +1812,9 @@ import SpriteKit
         buddySwitch?.isOn = Cfg.dockBuddyEnabled
         refreshBuddyUI()
         dockDropSwitch?.isOn = Cfg.dockHoverDropSnow
+        fireworkClickSwitch?.isOn = Cfg.fireworkClickEnabled
         fullscreenSwitch?.isOn = Cfg.showOverFullscreen
+        refreshExternalDisplayStatusUI()
 
         let trusted = scene.dockTracker.refreshTrust()
         let needDockAX = (Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled)
@@ -1543,7 +1933,7 @@ import SpriteKit
         let oldSpeed = Cfg.fallSpeed
         Cfg.targetFlakes = Int(round(v))
         snowfallBadge?.stringValue = " \(snowfallLabel(Cfg.targetFlakes)) "
-        scene.rescaleFlakeSpeeds(from: oldSpeed, to: Cfg.fallSpeed)
+        for sc in allScenes { sc.rescaleFlakeSpeeds(from: oldSpeed, to: Cfg.fallSpeed) }
     }
 
     func applyFlakeSize(_ v: Double) {
@@ -1561,7 +1951,7 @@ import SpriteKit
     func applyDrift(_ v: Double) {
         Cfg.driftDepth = CGFloat(round(v))
         driftBadge?.stringValue = " \(Int(Cfg.driftDepth)) pt "
-        scene.syncDriftDepth()
+        for sc in allScenes { sc.syncDriftDepth() }
     }
 
     func applyTwinkle(_ v: Double) {
@@ -1572,13 +1962,13 @@ import SpriteKit
     func applyPlowSpeed(_ v: Double) {
         Cfg.plowSpeedScale = CGFloat(v)
         plowSpeedBadge?.stringValue = String(format: " %.1fx ", Cfg.plowSpeedScale)
-        if Cfg.plowLivePreview && !scene.isPaused {
-            scene.updatePlowSpeedLive(spawnIfIdle: false)
+        if Cfg.plowLivePreview && !stopRequested {
+            for sc in allScenes where !sc.isPaused { sc.updatePlowSpeedLive(spawnIfIdle: false) }
             speedPreviewTimer?.invalidate()
             speedPreviewTimer = Timer.scheduledTimer(withTimeInterval: 0.32, repeats: false) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self = self, Cfg.plowLivePreview, !self.scene.isPaused else { return }
-                    self.scene.updatePlowSpeedLive(spawnIfIdle: true)
+                    guard let self = self, Cfg.plowLivePreview, !self.stopRequested else { return }
+                    for sc in self.allScenes where !sc.isPaused { sc.updatePlowSpeedLive(spawnIfIdle: true) }
                     self.refreshStatsLabels()
                 }
             }
@@ -1586,18 +1976,40 @@ import SpriteKit
     }
 
     func addTreeNow() {
-        guard !scene.isPaused else { return }
-        scene.addExtraTree()
+        guard !stopRequested else { return }
+        for sc in allScenes where !sc.isPaused { sc.addExtraTree() }
         treeSwitch?.isOn = true
     }
 
     func clearTreesNow() {
-        scene.clearTreesOneByOne()
+        for sc in allScenes { sc.clearTreesOneByOne() }
     }
 
     func toggleDockHoverDropSnow() {
         Cfg.dockHoverDropSnow.toggle()
         dockDropSwitch?.isOn = Cfg.dockHoverDropSnow
+    }
+
+    func refreshExternalDisplayStatusUI() {
+        let extraCnt = max(0, NSScreen.screens.count - 1)
+        externalDisplaySwitch?.isOn = Cfg.syncExternalDisplays
+        externalDisplayStatusLabel?.stringValue = ThemeStrings.externalDisplayStatus(extraCount: extraCnt, enabled: Cfg.syncExternalDisplays)
+    }
+
+    func toggleSyncExternalDisplays() {
+        Cfg.syncExternalDisplays.toggle()
+        syncExternalDisplayOverlays()
+    }
+
+    func toggleFireworkClick() {
+        Cfg.fireworkClickEnabled.toggle()
+        fireworkClickSwitch?.isOn = Cfg.fireworkClickEnabled
+        syncFireworkClickMonitor()
+    }
+
+    func launchFireworkShowNow() {
+        guard !stopRequested else { return }
+        for sc in allScenes where !sc.isPaused { sc.launchSpringFireworkShowSynced() }
     }
 
     func startAuroraScreensaverNow() {
@@ -1621,8 +2033,8 @@ import SpriteKit
     func selectPlowStyle(_ idx: Int) {
         Cfg.plowStyle = max(0, min(3, idx))
         for (i, pill) in plowStylePills.enumerated() { pill.isSelectedState = (i == Cfg.plowStyle) }
-        if Cfg.plowLivePreview && !scene.isPaused {
-            scene.previewPlowStyle()
+        if Cfg.plowLivePreview && !stopRequested {
+            for sc in allScenes where !sc.isPaused { sc.previewPlowStyle() }
             refreshStatsLabels()
         }
     }
@@ -1640,7 +2052,7 @@ import SpriteKit
     func toggleChristmasTrees() {
         Cfg.christmasTreesEnabled.toggle()
         treeSwitch?.isOn = Cfg.christmasTreesEnabled
-        scene.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement)
+        for sc in allScenes { sc.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement) }
     }
 
     func selectChristmasTreePlacement(_ idx: Int) {
@@ -1652,12 +2064,12 @@ import SpriteKit
         for (i, pill) in treePlacementPills.enumerated() {
             pill.isSelectedState = (i == Cfg.christmasTreePlacement)
         }
-        scene.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement)
+        for sc in allScenes { sc.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement) }
     }
 
     func refreshBuddyUI() {
         let activeTotal = Cfg.dockBuddyEnabled ? Cfg.buddyCounts.reduce(0, +) : 0
-        buddyHeaderLabel?.stringValue = "🐾 圣诞伙伴团（\(activeTotal)位）"
+        buddyHeaderLabel?.stringValue = "\(ThemeStrings.buddyGroupPrefix)（\(activeTotal)位）"
         buddySwitch?.isOn = Cfg.dockBuddyEnabled
         for (idx, chip) in buddyChips.enumerated() where Cfg.buddyCounts.indices.contains(idx) {
             chip.count = Cfg.dockBuddyEnabled ? Cfg.buddyCounts[idx] : 0
@@ -1672,12 +2084,13 @@ import SpriteKit
         } else {
             scene.adjustBuddyCount(kind: kind, delta: delta)
         }
+        for item in extraOverlays { item.scene.syncBuddiesToConfig() }
         refreshBuddyUI()
     }
 
     func toggleDockBuddy() {
         Cfg.dockBuddyEnabled.toggle()
-        scene.setDockBuddyEnabled(Cfg.dockBuddyEnabled)
+        for sc in allScenes { sc.setDockBuddyEnabled(Cfg.dockBuddyEnabled) }
         refreshBuddyUI()
     }
 
@@ -1692,8 +2105,8 @@ import SpriteKit
     func showMusicCredits() {
         closeSettings()
         let alert = NSAlert()
-        alert.messageText = "内置圣诞配乐与开源鸣谢"
-        alert.informativeText = HolidayPlayer.creditsText
+        alert.messageText = Cfg.isSpring ? "新春五声民乐八音盒说明" : "内置圣诞配乐与开源鸣谢"
+        alert.informativeText = HolidayPlayer.activeCreditsText
         alert.addButton(withTitle: "好的")
         activateApp()
         alert.runModal()
@@ -1707,7 +2120,7 @@ import SpriteKit
     func importLocalMusic() {
         closeSettings()
         let panel = NSOpenPanel()
-        panel.title = "选择本地圣诞歌曲（MP3 / M4A / WAV）"
+        panel.title = Cfg.isSpring ? "选择本地节日歌曲（MP3 / M4A / WAV）" : "选择本地圣诞歌曲（MP3 / M4A / WAV）"
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
@@ -1723,7 +2136,7 @@ import SpriteKit
     func toggleGarlands() {
         Cfg.garlandsEnabled.toggle()
         garlandSwitch?.isOn = Cfg.garlandsEnabled
-        scene.rebuildGarlands()
+        for sc in allScenes { sc.rebuildGarlands() }
     }
 
     func selectGarlandPreset(_ idx: Int) {
@@ -1733,18 +2146,18 @@ import SpriteKit
             garlandSwitch?.isOn = true
         }
         for (i, pill) in presetPills.enumerated() { pill.isSelectedState = (i == idx) }
-        scene.rebuildGarlands()
+        for sc in allScenes { sc.rebuildGarlands() }
     }
 
     func toggleSnowOnWindows() {
         let next = !Cfg.snowOnWindows
-        scene.setSnowOnWindows(next)
+        for sc in allScenes { sc.setSnowOnWindows(next) }
         winToggle?.isOn = next
     }
 
     func toggleSnowOnDock() {
         let next = !Cfg.snowOnDock
-        scene.setSnowOnDock(next)
+        for sc in allScenes { sc.setSnowOnDock(next) }
         dockToggle?.isOn = next
         refreshSettingsView()
     }
@@ -1760,19 +2173,19 @@ import SpriteKit
     }
 
     func buildSnowmanNow() {
-        guard !scene.isPaused else { return }
-        scene.buildRandomSnowman()
+        guard !stopRequested else { return }
+        for sc in allScenes where !sc.isPaused { sc.buildRandomSnowman() }
         refreshStatsLabels()
     }
 
     func shakeItOffNow() {
-        guard !scene.isPaused else { return }
-        scene.shakeItOff()
+        guard !stopRequested else { return }
+        for sc in allScenes where !sc.isPaused { sc.shakeItOff() }
     }
 
     func snowBurstNow() {
-        guard !scene.isPaused else { return }
-        scene.snowBurst()
+        guard !stopRequested else { return }
+        for sc in allScenes where !sc.isPaused { sc.snowBurst() }
     }
 
     func selectSweepInterval(_ idx: Int) {
@@ -1790,13 +2203,18 @@ import SpriteKit
     func toggleShowOverFullscreen() {
         Cfg.showOverFullscreen.toggle()
         fullscreenSwitch?.isOn = Cfg.showOverFullscreen
-        handleFullscreenState(scene.hasFullscreenApp)
+        handleFullscreenState(scene.hasFullscreenApp, for: scene)
+        for item in extraOverlays {
+            handleFullscreenState(item.scene.hasFullscreenApp, for: item.scene)
+        }
     }
 
     func toggleSaveBattery() {
         Cfg.saveBattery.toggle()
         batteryPill?.isSelectedState = Cfg.saveBattery
-        (window.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate()
+        for win in allWindows {
+            (win.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate(for: win.screen)
+        }
     }
 
     @objc func quitApp() {
@@ -1827,48 +2245,63 @@ import SpriteKit
         let generation = pauseGeneration
         if !scene.isPaused && !stopRequested {
             stopRequested = true
-            scene.snowfallEnabled = false
-            scene.clearAll()
-            (window.contentView as? SKView)?.isPaused = false
+            for sc in allScenes {
+                sc.snowfallEnabled = false
+                sc.clearAll()
+            }
+            for win in allWindows {
+                (win.contentView as? SKView)?.isPaused = false
+            }
             refreshStatusTitle()
             refreshSettingsView()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
                 guard let self = self,
                       self.pauseGeneration == generation,
                       self.stopRequested else { return }
-                self.scene.clearAll()
-                self.scene.isPaused = true
-                (self.window.contentView as? SKView)?.isPaused = true
-                self.window.orderOut(nil)
+                for sc in self.allScenes {
+                    sc.clearAll()
+                    sc.isPaused = true
+                }
+                for win in self.allWindows {
+                    (win.contentView as? SKView)?.isPaused = true
+                    win.orderOut(nil)
+                }
             }
         } else {
             stopRequested = false
             hiddenForFullscreen = false
+            for idx in extraOverlays.indices { extraOverlays[idx].hiddenForFullscreen = false }
             stopFullscreenMonitor()
-            scene.clearAll()
-            scene.snowfallEnabled = true
-            scene.isPaused = false
-            (window.contentView as? SKView)?.isPaused = false
-            window.orderFrontRegardless()
+            for sc in allScenes {
+                sc.clearAll()
+                sc.snowfallEnabled = true
+                sc.isPaused = false
+            }
+            for win in allWindows {
+                (win.contentView as? SKView)?.isPaused = false
+                win.orderFrontRegardless()
+            }
             refreshStatusTitle()
             refreshSettingsView()
         }
     }
 
     @objc func sweepNow() {
-        guard !scene.isPaused, !scene.cleanupActive else { return }
-        scene.startCleanup(force: true)
+        guard !stopRequested else { return }
+        for sc in allScenes where !sc.isPaused && !sc.cleanupActive {
+            sc.startCleanup(force: true)
+        }
         refreshStatsLabels()
     }
 
     @objc func flyNow() {
-        guard !scene.isPaused else { return }
-        scene.startReindeer()
+        guard !stopRequested else { return }
+        for sc in allScenes where !sc.isPaused { sc.startReindeer() }
     }
 
     @objc func summonSantaNow() {
-        guard !scene.isPaused else { return }
-        scene.startReindeer(forceWithSanta: true)
+        guard !stopRequested else { return }
+        for sc in allScenes where !sc.isPaused { sc.startReindeer(forceWithSanta: true) }
     }
 
     @objc func toggleJingle() {
@@ -1879,6 +2312,10 @@ import SpriteKit
     @objc func screensChanged() {
         guard let screen = NSScreen.screens.first else { return }
         window.setFrame(screen.frame, display: true)
-        (window.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate()
+        scene.screenFrame = screen.frame
+        scene.size = screen.frame.size
+        (window.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate(for: screen)
+        syncExternalDisplayOverlays()
+        if settingsShown { refreshSettingsView() }
     }
 }

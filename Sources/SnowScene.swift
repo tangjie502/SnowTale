@@ -49,6 +49,8 @@ final class SnowScene: SKScene {
     var ground: Pile?
     var tex: SKTexture?
     var sparkleTex: SKTexture?
+    var plumPetalTex: SKTexture?
+    var goldFoilTex: SKTexture?
     var activeGlints = 0
     let nightSky = SKSpriteNode()
     var bulbTex: SKTexture?
@@ -147,10 +149,30 @@ final class SnowScene: SKScene {
     var treeDragOffset = CGPoint.zero
     var meteorAcc: CGFloat = 18.0
     var snowfallEnabled = true
+    var screenFrame: CGRect = NSScreen.screens.first?.frame ?? .zero
+    var isPrimaryScreen = true
+    var lastMouseValid = false
     var hasFullscreenApp = false
     var onFullscreenChange: ((Bool) -> Void)?
     var onDockStatusChange: (() -> Void)?
     static let dockID = -2
+
+    /// Returns cursor position in scene-local coordinates only if cursor is on this display.
+    @inline(__always) func localMouseIfOnScreen() -> CGPoint? {
+        let m = NSEvent.mouseLocation
+        guard screenFrame.width > 0, screenFrame.contains(m) else { return nil }
+        return CGPoint(x: m.x - screenFrame.minX, y: m.y - screenFrame.minY)
+    }
+
+    /// Returns the NSScreen matching this scene's `screenFrame`.
+    func hostingScreen() -> NSScreen? {
+        NSScreen.screens.first {
+            abs($0.frame.minX - screenFrame.minX) < 2 &&
+            abs($0.frame.minY - screenFrame.minY) < 2 &&
+            abs($0.frame.width - screenFrame.width) < 2 &&
+            abs($0.frame.height - screenFrame.height) < 2
+        } ?? (isPrimaryScreen ? NSScreen.screens.first : nil)
+    }
 
     // 圣诞桌面卡通伙伴群（6 位原创角色：小萌狗、小企鹅、小麋鹿、姜饼人、北极熊、圣诞小精灵）
     enum BuddyKind: Int, CaseIterable { case puppy, penguin, reindeer, gingerbread, polarBear, elf }
@@ -232,8 +254,13 @@ final class SnowScene: SKScene {
 
     override func didMove(to view: SKView) {
         backgroundColor = .clear
+        if screenFrame.width <= 0 || screenFrame.height <= 0 {
+            screenFrame = CGRect(origin: .zero, size: size)
+        }
         tex = makeFlakeTexture()
         sparkleTex = makeSparkleFlakeTexture()
+        plumPetalTex = makePlumPetalTexture()
+        goldFoilTex = makeGoldFoilTexture()
         ballTex = makeSnowballTexture()
         speckTex = makeSpeckTexture()
         bulbTex = makeBulbTexture()
@@ -270,13 +297,19 @@ final class SnowScene: SKScene {
     /// to glow against while leaving the working area of the desktop untouched.
     func layoutNightSky() {
         let bandH = max(120, size.height * 0.20)
+        let spring = Cfg.isSpring
         let img = NSImage(size: NSSize(width: 4, height: 256), flipped: false) { r in
-            guard let ctx = NSGraphicsContext.current?.cgContext,
-                  let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
-                      CGColor(red: 0.03, green: 0.07, blue: 0.20, alpha: 0.0),
-                      CGColor(red: 0.04, green: 0.09, blue: 0.24, alpha: 0.10),
-                      CGColor(red: 0.05, green: 0.10, blue: 0.28, alpha: 0.30),
-                  ] as CFArray, locations: [0, 0.55, 1]) else { return false }
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let cols: [CGColor] = spring ? [
+                CGColor(red: 0.24, green: 0.04, blue: 0.06, alpha: 0.0),
+                CGColor(red: 0.26, green: 0.05, blue: 0.07, alpha: 0.12),
+                CGColor(red: 0.22, green: 0.04, blue: 0.06, alpha: 0.34),
+            ] : [
+                CGColor(red: 0.03, green: 0.07, blue: 0.20, alpha: 0.0),
+                CGColor(red: 0.04, green: 0.09, blue: 0.24, alpha: 0.10),
+                CGColor(red: 0.05, green: 0.10, blue: 0.28, alpha: 0.30),
+            ]
+            guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: cols as CFArray, locations: [0, 0.55, 1]) else { return false }
             ctx.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: r.height), options: [])
             return true
         }
@@ -284,6 +317,85 @@ final class SnowScene: SKScene {
         nightSky.size = CGSize(width: size.width, height: bandH)
         nightSky.anchorPoint = CGPoint(x: 0, y: 1)
         nightSky.position = CGPoint(x: 0, y: size.height)
+    }
+
+    /// 热切换圣诞 / 春节双主题：同步雪堆色调、天空飘雪纹理、彩灯/宫灯、树、伙伴、雪人装扮，并清理旧主题飞行物与铲雪车（零孤立节点）
+    func applyTheme() {
+        layoutNightSky()
+
+        // 1. 更新所有现存积雪色调
+        ground?.applyThemeColors()
+        dockPile?.applyThemeColors()
+        for p in piles.values { p.applyThemeColors() }
+
+        // 2. 即时刷新天空中与对象池内的雪花纹理
+        for f in flakes where !f.isClump {
+            assignFlakeAppearance(f, isNear: f.node.zPosition >= 6, isMid: f.node.zPosition >= 1.5 && f.node.zPosition < 6)
+            applyVerticalFade(to: f, atY: f.node.position.y)
+        }
+        for f in pool {
+            f.node.texture = tex
+            f.node.zRotation = 0
+        }
+
+        // 3. 清理旧主题飞行物、掉落礼盒/红包、雪球炮、铲雪车/花车
+        reindeer?.removeAllActions()
+        reindeer?.removeFromParent()
+        reindeer = nil
+        for g in droppedGifts {
+            g.node.removeAllActions()
+            g.node.removeFromParent()
+        }
+        droppedGifts.removeAll()
+        cannonRoot.removeAllChildren()
+        for sw in sweepers {
+            sw.node.removeAllActions()
+            sw.node.removeFromParent()
+            sw.frostedNode?.removeAllActions()
+            sw.frostedNode?.removeFromParent()
+        }
+        sweepers.removeAll()
+        groundOutsideDockCrop?.removeFromParent()
+        groundOutsideDockCrop = nil
+        groundInsideDockCrop?.removeFromParent()
+        groundInsideDockCrop = nil
+        cleanupActive = false
+
+        // 4. 重建彩灯 / 宫灯串与圣诞树 / 金桔发财树
+        rebuildGarlands()
+        rebuildTrees()
+        if hasFullscreenApp {
+            treeRoot.isHidden = true
+        }
+
+        // 5. 重建全部桌面伙伴（保持 Cfg.buddyCounts 与开关状态）
+        draggedBuddy = nil
+        for b in buddies {
+            b.ladderNode?.removeFromParent()
+            b.parachuteNode?.removeFromParent()
+            b.root.removeAllActions()
+            b.root.removeFromParent()
+        }
+        buddies.removeAll()
+        setupBuddiesIfNeeded()
+        if hasFullscreenApp {
+            for b in buddies { b.root.isHidden = true }
+        }
+
+        // 6. 重新装扮场上所有完整三层雪人 / 新春福娃（不重复计入统计）
+        for baseBall in balls where baseBall.below == nil && !baseBall.markedForRemoval {
+            let st = stack(from: baseBall)
+            if st.count == 3 {
+                decorateSnowman(st, countStat: false)
+            }
+        }
+
+        // 7. 切入春节主题时绽放一朵迎春礼花（仅主屏播音效防双屏回声）
+        if Cfg.isSpring && !hasFullscreenApp && !isPaused {
+            let target = CGPoint(x: size.width * 0.5 + rnd(-140, 140),
+                                 y: size.height * rnd(0.60, 0.78))
+            spawnSpringFirework(at: target, withTrail: true, playSound: isPrimaryScreen)
+        }
     }
 
     func resetGround() {
@@ -353,6 +465,38 @@ final class SnowScene: SKScene {
         pool.append(f)
     }
 
+    private func assignFlakeAppearance(_ f: Flake, isNear: Bool, isMid: Bool) {
+        if Cfg.isSpring {
+            let roll = CGFloat.random(in: 0...1)
+            if roll < 0.22, let pt = plumPetalTex {
+                // ~22% 飘旋红梅花瓣
+                f.sparkle = true
+                f.node.texture = pt
+                f.node.zRotation = rnd(0, .pi * 2)
+                f.baseVisualSize = f.size * 2.2 * 1.90
+            } else if roll < 0.34, let gt = goldFoilTex {
+                // ~12% 闪烁流金箔片
+                f.sparkle = true
+                f.node.texture = gt
+                f.node.zRotation = rnd(0, .pi * 2)
+                f.baseVisualSize = f.size * 2.2 * 1.75
+            } else {
+                // 其余为温暖冬雪（软圆雪粒 + 晶莹雪花）
+                f.sparkle = (isNear && CGFloat.random(in: 0...1) < 0.55) || (isMid && CGFloat.random(in: 0...1) < 0.25)
+                f.node.texture = f.sparkle ? sparkleTex : tex
+                f.node.zRotation = f.sparkle ? rnd(0, 1.05) : 0
+                f.baseVisualSize = f.size * 2.2 * (f.sparkle ? 1.85 : 1.25)
+            }
+        } else {
+            // ~40% overall ❄️ crystal flakes: 75% of near + 35% of middle
+            f.sparkle = (isNear && CGFloat.random(in: 0...1) < 0.75) || (isMid && CGFloat.random(in: 0...1) < 0.35)
+            f.node.texture = f.sparkle ? sparkleTex : tex
+            f.node.zRotation = f.sparkle ? rnd(0, 1.05) : 0
+            // visual size only (physics / pile growth still use f.size): bigger, richer ❄️ crystals
+            f.baseVisualSize = f.size * 2.2 * (f.sparkle ? 1.95 : 1.25)
+        }
+    }
+
     func spawnFlake(y: CGFloat? = nil, burst: Bool = false) {
         let f = obtain()
         let r = CGFloat.random(in: 0...1)
@@ -371,14 +515,8 @@ final class SnowScene: SKScene {
         f.swayFreq = rnd(0.6, 1.6)
         f.phase = rnd(0, 6.28)
         f.windFactor = L.wind
-        // ~40% overall ❄️ crystal flakes: 75% of near + 35% of middle
-        f.sparkle = (li == 2 && CGFloat.random(in: 0...1) < 0.75) || (li == 1 && CGFloat.random(in: 0...1) < 0.35)
-        f.node.texture = f.sparkle ? sparkleTex : tex
-        f.node.zRotation = f.sparkle ? rnd(0, 1.05) : 0
         f.baseAlpha = CGFloat.random(in: L.alpha)
-        // visual size only (physics / pile growth still use f.size): bigger, richer ❄️ crystals
-        let visual = f.size * 2.2 * (f.sparkle ? 1.95 : 1.25)
-        f.baseVisualSize = visual
+        assignFlakeAppearance(f, isNear: li == 2, isMid: li == 1)
         f.node.zPosition = L.z
         let spawnY = y ?? size.height + rnd(2, 30)
         f.node.position = CGPoint(x: rnd(-40, size.width + 40), y: spawnY)
@@ -584,13 +722,21 @@ final class SnowScene: SKScene {
             if !w.ignoresMouseEvents { w.ignoresMouseEvents = true }
             return
         }
-        let m = NSEvent.mouseLocation
-        let overPanel = (NSApp.delegate as? AppDelegate)?.isPointOverSettings(m) ?? false
+        if dragBall != nil || draggedBuddy != nil || draggedTree != nil {
+            if w.ignoresMouseEvents { w.ignoresMouseEvents = false }
+            return
+        }
+        let globalM = NSEvent.mouseLocation
+        let overPanel = (NSApp.delegate as? AppDelegate)?.isPointOverSettings(globalM) ?? false
+        guard !overPanel, let m = localMouseIfOnScreen() else {
+            if !w.ignoresMouseEvents { w.ignoresMouseEvents = true }
+            return
+        }
         let hitBall = Cfg.snowballsEnabled && ballAt(m) != nil
         let hitBuddy = buddyAt(m) != nil
         let hitGift = giftAt(m) != nil
         let hitTree = treeAt(m) != nil
-        let capture = dragBall != nil || draggedBuddy != nil || draggedTree != nil || (!overPanel && (hitBall || hitBuddy || hitGift || hitTree))
+        let capture = hitBall || hitBuddy || hitGift || hitTree
         if w.ignoresMouseEvents == capture { w.ignoresMouseEvents = !capture }
     }
 
@@ -806,7 +952,10 @@ final class SnowScene: SKScene {
         b.specks.zRotation -= (target.x - b.x) / b.r
         b.x = target.x
         b.y = target.y
-        lastMouse = NSEvent.mouseLocation
+        if let m = localMouseIfOnScreen() {
+            lastMouse = m
+            lastMouseValid = true
+        }
     }
 
     /// A ball dropped just above another ball (that isn't already a full snowman) gets stacked on it
@@ -831,8 +980,25 @@ final class SnowScene: SKScene {
 
     /// Three stacked balls become a snowman: face and scarf on the head, buttons and stick arms on the body
     func makeSnowman(_ st: [Snowball]) {
+        decorateSnowman(st, countStat: true)
+    }
+
+    func decorateSnowman(_ st: [Snowball], countStat: Bool) {
+        guard st.count >= 3 else { return }
         let body = st[1], head = st[2]
         removeDecor(stackOf: head)
+
+        if Cfg.isSpring {
+            for (role, part) in st.prefix(3).enumerated() {
+                let d = makeSpringSnowmanDecor(for: role, radius: part.r)
+                d.zPosition = 0.5
+                part.node.addChild(d)
+                part.decor = d
+            }
+            if countStat { Stats.shared.addSnowman() }
+            return
+        }
+
         let R = head.r
 
         let h = SKNode()
@@ -894,7 +1060,7 @@ final class SnowScene: SKScene {
 
         head.node.addChild(h)
         head.decor = h
-        Stats.shared.addSnowman()
+        if countStat { Stats.shared.addSnowman() }
 
         let B = body.r
         let bd = SKNode()
@@ -950,7 +1116,16 @@ final class SnowScene: SKScene {
     }
 
     func updateRolling() {
-        let m = NSEvent.mouseLocation     // same coordinates as the scene (origin bottom-left of main screen)
+        guard let m = localMouseIfOnScreen() else {
+            activeBall = nil
+            lastMouseValid = false
+            return
+        }
+        if !lastMouseValid {
+            lastMouse = m
+            lastMouseValid = true
+            return
+        }
         let dx = m.x - lastMouse.x
         lastMouse = m
 
@@ -1283,12 +1458,16 @@ final class SnowScene: SKScene {
         }
     }
 
-    // Read all window frames (macOS origin is top-left, SpriteKit is bottom-left, so flip y)
+    // Read all window frames (macOS Quartz origin is top-left of primary display; convert to this scene's local bottom-left coords)
     func pollWindows(dt: CGFloat) {
-        let H = size.height
-        // Display bounds in the same top-left global coordinates CGWindowBounds uses,
-        // so each window is size-checked against the screen it actually sits on
-        let myDisplay = CGDisplayBounds(CGMainDisplayID())
+        let primaryH = NSScreen.screens.first?.frame.height ?? screenFrame.height
+        // This scene's display bounds in Quartz top-left global coordinates
+        let myDisplay = CGRect(
+            x: screenFrame.minX,
+            y: primaryH - screenFrame.maxY,
+            width: screenFrame.width,
+            height: screenFrame.height
+        )
         var displays: [CGRect] = []
         var dispCount: UInt32 = 0
         var dispIDs = [CGDirectDisplayID](repeating: 0, count: 16)
@@ -1351,7 +1530,12 @@ final class SnowScene: SKScene {
                 let bidLower = bid.lowercased()
                 let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
                 let layer = layerN.intValue
-                let flippedRect = CGRect(x: b.minX, y: H - b.maxY, width: b.width, height: b.height)
+                let flippedRect = CGRect(
+                    x: b.minX - screenFrame.minX,
+                    y: (primaryH - b.maxY) - screenFrame.minY,
+                    width: b.width,
+                    height: b.height
+                )
 
                 let isSystemChrome = bid == "com.apple.dock" || bid == "com.apple.controlcenter"
                     || bid == "com.apple.notificationcenterui" || bid == "com.apple.screencaptureui"
@@ -1502,7 +1686,7 @@ final class SnowScene: SKScene {
 
         // 鼠标靠近底部程序坞时加密轮询（~11Hz），让 Dock 放大时圣诞树与积雪丝滑跟随
         dockAcc += dt
-        let dockPollInterval: CGFloat = NSEvent.mouseLocation.y < 150 ? 0.09 : 0.45
+        let dockPollInterval: CGFloat = (localMouseIfOnScreen().map { $0.y < 150 } ?? false) ? 0.09 : 0.45
         if dockAcc >= dockPollInterval {
             dockAcc = 0
             if Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled { updateDock() }
@@ -1524,48 +1708,55 @@ final class SnowScene: SKScene {
 
     func applyDockFrame(_ f: CGRect?, error: String, trusted: Bool) {
         guard Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled else { return }
-        let autoHiddenOffscreen = DockTracker.isAutoHideEnabled() && NSEvent.mouseLocation.y > 96
+        let localMouse = localMouseIfOnScreen()
+        let autoHiddenOffscreen = DockTracker.isAutoHideEnabled() && ((localMouse?.y ?? 9999) > 96)
+        let primaryH = NSScreen.screens.first?.frame.height ?? screenFrame.height
         let effectiveF: CGRect? = (hasFullscreenApp || autoHiddenOffscreen) ? nil : f
         var r: CGRect? = nil
         var glass: CGRect? = nil
         var estimated = false
         var status: String
         if let f = effectiveF {
-            // f 是外层 Dock 毛玻璃胶囊区域（顶部左上原点坐标），转换为场景左下原点坐标
-            let rawBottomY = size.height - f.maxY
-            let rawTopY = size.height - f.minY
-            var glassTopY = rawTopY - 4.0
-            if let screen = NSScreen.screens.first {
-                let reserved = screen.visibleFrame.minY - screen.frame.minY
-                if reserved > 10 && reserved <= rawTopY + 2 {
-                    glassTopY = reserved - 4.0
-                }
-            }
-            let glassBottomY = max(5.0, rawBottomY + 5.0)
-            if f.width > f.height && rawBottomY < 40 && glassTopY > 12 {
-                let gRect = CGRect(x: f.minX, y: glassBottomY, width: f.width, height: max(12, glassTopY - glassBottomY))
-                // 鼠标悬停在 Dock 上触发图标放大时，若未开启“Dock 放大震落积雪”，保持积雪宽度稳定不裁边
-                if !Cfg.dockHoverDropSnow, dockRect != nil, dockGlassRect != nil {
-                    let m = NSEvent.mouseLocation
-                    if gRect.insetBy(dx: -36, dy: -26).contains(m) {
-                        return
+            // 将 Quartz 左上原点 Dock 区域转为 AppKit 全局坐标，仅在属于当前屏幕时挂载 Dock 积雪
+            let appKitF = CGRect(x: f.minX, y: primaryH - f.maxY, width: f.width, height: f.height)
+            if appKitF.intersects(screenFrame) {
+                let localMinX = appKitF.minX - screenFrame.minX
+                let rawBottomY = appKitF.minY - screenFrame.minY
+                let rawTopY = appKitF.maxY - screenFrame.minY
+                var glassTopY = rawTopY - 4.0
+                if let screen = hostingScreen() {
+                    let reserved = screen.visibleFrame.minY - screen.frame.minY
+                    if reserved > 10 && reserved <= rawTopY + 2 {
+                        glassTopY = reserved - 4.0
                     }
                 }
-                glass = gRect
-                // 顶部积雪内收紧贴两侧圆角肩部：完整覆盖最左 Finder 与最右废纸篓/最小化窗口，同时绝不悬空
-                let snowInset: CGFloat
-                if #available(macOS 26.0, *) {
-                    snowInset = 8.0
+                let glassBottomY = max(5.0, rawBottomY + 5.0)
+                if f.width > f.height && rawBottomY < 40 && glassTopY > 12 {
+                    let gRect = CGRect(x: localMinX, y: glassBottomY, width: f.width, height: max(12, glassTopY - glassBottomY))
+                    // 鼠标悬停在 Dock 上触发图标放大时，若未开启“Dock 放大震落积雪”，保持积雪宽度稳定不裁边
+                    if !Cfg.dockHoverDropSnow, dockRect != nil, dockGlassRect != nil, let m = localMouse {
+                        if gRect.insetBy(dx: -36, dy: -26).contains(m) {
+                            return
+                        }
+                    }
+                    glass = gRect
+                    // 顶部积雪内收紧贴两侧圆角肩部：完整覆盖最左 Finder 与最右废纸篓/最小化窗口，同时绝不悬空
+                    let snowInset: CGFloat
+                    if #available(macOS 26.0, *) {
+                        snowInset = 8.0
+                    } else {
+                        snowInset = 6.5
+                    }
+                    r = CGRect(x: gRect.minX + snowInset, y: gRect.minY,
+                               width: max(60, gRect.width - snowInset * 2), height: gRect.height)
+                    status = "已精准定位 x=\(Int(gRect.minX)) 宽度=\(Int(gRect.width)) 顶部=\(Int(gRect.maxY))"
                 } else {
-                    snowInset = 6.5
+                    status = "已忽略（不在屏幕底部或已自动隐藏），区域 = \(f)"
                 }
-                r = CGRect(x: gRect.minX + snowInset, y: gRect.minY,
-                           width: max(60, gRect.width - snowInset * 2), height: gRect.height)
-                status = "已精准定位 x=\(Int(gRect.minX)) 宽度=\(Int(gRect.width)) 顶部=\(Int(gRect.maxY))"
             } else {
-                status = "已忽略（不在屏幕底部或已自动隐藏），区域 = \(f)"
+                status = "程序坞位于其他屏幕"
             }
-        } else if !hasFullscreenApp && !autoHiddenOffscreen && !trusted, let screen = NSScreen.screens.first {
+        } else if isPrimaryScreen && !hasFullscreenApp && !autoHiddenOffscreen && !trusted, let screen = hostingScreen() {
             let reserved = screen.visibleFrame.minY - screen.frame.minY
             if reserved > 20 {
                 let estW = Self.estimateFullDockWidth(screenWidth: size.width)
@@ -1848,7 +2039,10 @@ final class SnowScene: SKScene {
             } else {
                 if !f.isClump {
                     applyVerticalFade(to: f, atY: p.y)
-                    if f.sparkle { f.node.zRotation += dt * 0.5 }
+                    if f.sparkle {
+                        let rotSpd: CGFloat = (Cfg.isSpring && f.node.texture === plumPetalTex) ? 0.95 : 0.5
+                        f.node.zRotation += dt * rotSpd
+                    }
                 }
                 f.node.position = p
                 if !f.isClump { normal += 1 }
@@ -1869,7 +2063,9 @@ final class SnowScene: SKScene {
         activeGlints += 1
         let g = SKSpriteNode(texture: bt)
         g.size = CGSize(width: 14, height: 14)
-        g.color = NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.42, alpha: 1)
+        g.color = Cfg.isSpring
+            ? NSColor(calibratedRed: 1.0, green: 0.72, blue: 0.24, alpha: 1)
+            : NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.42, alpha: 1)
         g.colorBlendFactor = 1
         g.blendMode = .add
         g.alpha = 0.9
@@ -1882,5 +2078,11 @@ final class SnowScene: SKScene {
             .group([.scale(to: 0.6, duration: 0.5), .fadeOut(withDuration: 0.5)]),
             .removeFromParent(),
         ])) { [weak self] in self?.activeGlints -= 1 }
+    }
+}
+
+extension DockTracker {
+    nonisolated static func isAutoHideEnabled() -> Bool {
+        UserDefaults(suiteName: "com.apple.dock")?.bool(forKey: "autohide") ?? false
     }
 }

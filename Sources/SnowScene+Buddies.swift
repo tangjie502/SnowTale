@@ -111,8 +111,46 @@ extension SnowScene {
         setupBuddiesIfNeeded()
     }
 
+    /// 将当前场景的桌面伙伴数量与 `Cfg.buddyCounts` 同步（供副屏同步主屏增减操作，避免重复修改全局配置）
+    func syncBuddiesToConfig() {
+        while Cfg.buddyCounts.count < BuddyKind.allCases.count { Cfg.buddyCounts.append(1) }
+        if !Cfg.dockBuddyEnabled {
+            setupBuddiesIfNeeded()
+            return
+        }
+        for (idx, kind) in BuddyKind.allCases.enumerated() {
+            let target = max(0, min(3, Cfg.buddyCounts[idx]))
+            var existing = buddies.filter { $0.kind == kind }.count
+            while existing < target {
+                spawnSingleBuddy(kind: kind, nth: existing, animatePop: true)
+                existing += 1
+            }
+            while existing > target {
+                if let rmIdx = buddies.lastIndex(where: { $0.kind == kind }) {
+                    let b = buddies.remove(at: rmIdx)
+                    if draggedBuddy === b { draggedBuddy = nil }
+                    b.ladderNode?.removeFromParent()
+                    b.parachuteNode?.removeFromParent()
+                    spawnBurstParticles(at: CGPoint(x: b.x, y: b.y + 22), hearts: false)
+                    b.root.removeAllActions()
+                    b.root.run(.sequence([
+                        .group([.scale(to: 0.08, duration: 0.22), .fadeOut(withDuration: 0.22)]),
+                        .removeFromParent()
+                    ]))
+                }
+                existing -= 1
+            }
+        }
+        if hasFullscreenApp {
+            for b in buddies { b.root.isHidden = true }
+        }
+    }
+
     /// 创建 4 位原创圣诞冬季卡通伙伴（完全原创矢量绘制，零版权侵权风险）
     func makeBuddyNode(kind: BuddyKind) -> (SKNode, SKNode, SKNode) {
+        if Cfg.isSpring {
+            return makeSpringBuddyNode(kind: kind)
+        }
         let root = SKNode()
         let scaler = SKNode()
         scaler.setScale(1.24)
@@ -423,20 +461,32 @@ extension SnowScene {
 
     func spawnBurstParticles(at center: CGPoint, hearts: Bool) {
         let count = hearts ? 8 : 10
+        let spring = Cfg.isSpring
         for i in 0..<count {
             let angle = (CGFloat(i) / CGFloat(count)) * .pi * 2 + rnd(-0.2, 0.2)
             let dist = rnd(24, 46)
             let node: SKNode
             if hearts && i.isMultiple(of: 2) {
-                let lbl = SKLabelNode(text: i % 4 == 0 ? "★" : "♥")
-                lbl.fontSize = rnd(11, 15)
-                lbl.fontColor = i % 4 == 0
-                    ? NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.26, alpha: 1)
-                    : NSColor(calibratedRed: 1.0, green: 0.44, blue: 0.62, alpha: 1)
+                let lbl = SKLabelNode(text: spring ? (i % 4 == 0 ? "★" : "福") : (i % 4 == 0 ? "★" : "♥"))
+                lbl.fontSize = spring ? rnd(10, 14) : rnd(11, 15)
+                lbl.fontColor = spring
+                    ? (i % 4 == 0
+                        ? NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.24, alpha: 1)
+                        : NSColor(calibratedRed: 0.96, green: 0.22, blue: 0.20, alpha: 1))
+                    : (i % 4 == 0
+                        ? NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.26, alpha: 1)
+                        : NSColor(calibratedRed: 1.0, green: 0.44, blue: 0.62, alpha: 1))
                 node = lbl
             } else {
                 let dot = SKShapeNode(circleOfRadius: rnd(2.2, 4.0))
-                dot.fillColor = NSColor(calibratedWhite: 0.99, alpha: 0.95)
+                if spring {
+                    dot.fillColor = i.isMultiple(of: 2)
+                        ? NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.26, alpha: 0.96)
+                        : NSColor(calibratedRed: 0.95, green: 0.26, blue: 0.22, alpha: 0.95)
+                    dot.glowWidth = 1.6
+                } else {
+                    dot.fillColor = NSColor(calibratedWhite: 0.99, alpha: 0.95)
+                }
                 dot.strokeColor = .clear
                 node = dot
             }
@@ -450,6 +500,10 @@ extension SnowScene {
     }
 
     func spawnFireworkBurst(at center: CGPoint) {
+        if Cfg.isSpring {
+            spawnSpringFirework(at: center, withTrail: false, playSound: true)
+            return
+        }
         let palette: [NSColor] = [
             .systemRed,
             NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.26, alpha: 1),
@@ -483,6 +537,9 @@ extension SnowScene {
             }
             return
         }
+        if Cfg.isSpring {
+            Jingle.shared.playSpringChime()
+        }
         b.reactionIndex = (b.reactionIndex + 1) % 3
         switch b.reactionIndex {
         case 0:
@@ -512,6 +569,9 @@ extension SnowScene {
     }
 
     func makeMiniPrizeNode(kind: Int) -> SKNode {
+        if Cfg.isSpring {
+            return makeSpringMiniPrizeNode(kind: kind)
+        }
         let node = SKNode()
         let glow = SKShapeNode(circleOfRadius: 12)
         glow.fillColor = NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.42, alpha: 0.34)
@@ -768,6 +828,9 @@ extension SnowScene {
 
     /// 魔法圣诞蝴蝶结小梯子：仅在卡通伙伴要从 Dock 下到地面或从地面爬上 Dock 时变出来斜搭在 Dock 边缘，用完即消散
     func makeChristmasLadder(from startPt: CGPoint, to endPt: CGPoint) -> SKNode {
+        if Cfg.isSpring {
+            return makeSpringLadder(from: startPt, to: endPt)
+        }
         let root = SKNode()
         root.zPosition = 8.4
         let dx = endPt.x - startPt.x
@@ -875,6 +938,9 @@ extension SnowScene {
 
     /// 红白相间圣诞降落伞（从高空缓缓飘落时自动展开，落地后轻轻飘散）
     func makeParachuteNode() -> SKNode {
+        if Cfg.isSpring {
+            return makeSpringParachuteNode()
+        }
         let root = SKNode()
         root.zPosition = -0.3
 
@@ -973,7 +1039,7 @@ extension SnowScene {
     func stepBuddies(_ dt: CGFloat) {
         guard Cfg.dockBuddyEnabled else { return }
         setupBuddiesIfNeeded()
-        let m = NSEvent.mouseLocation
+        let localM = localMouseIfOnScreen()
 
         for b in buddies {
             if b.jellyWobbleT > 0 { b.jellyWobbleT = max(0, b.jellyWobbleT - dt) }
@@ -1196,8 +1262,8 @@ extension SnowScene {
             }
             if dodged { continue }
 
-            // 鼠标靠近时顽皮地抛雪球互动
-            if Cfg.snowballsEnabled && t - b.lastThrowT > 4.5 && abs(m.x - b.x) < 135 && abs(m.y - b.y) < 85 && abs(m.x - b.x) > 28 {
+            // 鼠标靠近时顽皮地抛雪球互动（仅当鼠标位于当前屏幕时响应）
+            if let m = localM, Cfg.snowballsEnabled && t - b.lastThrowT > 4.5 && abs(m.x - b.x) < 135 && abs(m.y - b.y) < 85 && abs(m.x - b.x) > 28 {
                 b.lastThrowT = t
                 buddyTossSnowball(b, towardX: m.x)
             }
@@ -1223,7 +1289,7 @@ extension SnowScene {
                         let pushDir: CGFloat = (tr.anchorFrac < 0.5) ? -1 : 1
                         pushTreeOffDock(tr, dir: pushDir)
                     } else {
-                        triggerTreeTap(tr)
+                        triggerTreeTap(tr, playSound: false)
                     }
                     break
                 }

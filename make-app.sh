@@ -27,6 +27,9 @@ fi
 if [ -f "assets/screensaver_bg.jpg" ]; then
     cp -f "assets/screensaver_bg.jpg" "$APP/Contents/Resources/screensaver_bg.jpg"
 fi
+if [ -f "assets/screensaver_cny_bg.jpg" ]; then
+    cp -f "assets/screensaver_cny_bg.jpg" "$APP/Contents/Resources/screensaver_cny_bg.jpg"
+fi
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
